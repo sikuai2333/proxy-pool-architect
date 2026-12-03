@@ -33,7 +33,7 @@ async def get_stats(
             "cooldown": stats.pools.get("cooldown", 0),
             "last_fetch_at": runtime_activity.last_fetch_at,
             "last_validate_at": runtime_activity.last_validate_at,
-            "db_status": "ok",
+            "db_status": "ok",  # get_stats() above just queried the database
             "scheduler_status": "running" if scheduler.running else "stopped",
         }
     )

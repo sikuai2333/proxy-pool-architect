@@ -12,7 +12,9 @@ class FetchRunReport:
         stored: list[ProxyEndpoint],
         provider_results: list[ProviderFetchResult],
         fetched_at: str,
+        new_count: int = 0,
     ) -> None:
+        self.new_count = new_count
         self.stored = stored
         self.provider_results = provider_results
         self.fetched_at = fetched_at
@@ -38,13 +40,15 @@ class FetchService:
         enriched = [self._enrich(proxy) for proxy in proxies]
         deduplicated = self._deduplicate(enriched)
 
-        stored: list[ProxyEndpoint] = []
-        for proxy in deduplicated:
-            stored.append(await self._store.add_proxy("raw", proxy))
+        # Only unseen proxies are inserted: re-adding a known proxy would reset
+        # its pool/score and throw away every earlier validation result.
+        new_count = await self._store.add_new_raw_proxies(deduplicated)
+        stored = [proxy.model_copy(update={"status": "raw"}) for proxy in deduplicated]
         return FetchRunReport(
             stored=stored,
             provider_results=provider_results,
             fetched_at=utc_now_iso(),
+            new_count=new_count,
         )
 
     @staticmethod

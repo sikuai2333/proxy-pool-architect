@@ -106,10 +106,12 @@ class SafeNetworkingSettings(BaseModel):
 
 
 class DashboardSettings(BaseModel):
-    fetch_interval_seconds: int = Field(ge=1)
-    validate_interval_seconds: int = Field(ge=1)
-    validate_timeout_seconds: float = Field(gt=0)
-    validate_concurrency: int = Field(ge=1)
-    min_elite_score: int
-    cooldown_seconds: int = Field(ge=1)
+    # Upper/lower bounds keep a typo in the dashboard from turning the service
+    # into a flood of requests or a busy loop.
+    fetch_interval_seconds: int = Field(ge=60, le=604800)
+    validate_interval_seconds: int = Field(ge=30, le=604800)
+    validate_timeout_seconds: float = Field(gt=0, le=120)
+    validate_concurrency: int = Field(ge=1, le=500)
+    min_elite_score: int = Field(ge=0, le=100)
+    cooldown_seconds: int = Field(ge=1, le=2592000)
     safe_networking: SafeNetworkingSettings = Field(default_factory=SafeNetworkingSettings)

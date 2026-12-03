@@ -3,6 +3,8 @@ from app.models.validation import ValidationResult
 from app.utils.time import utc_now_iso
 
 INITIAL_SCORE = 50
+MIN_SCORE = 0
+MAX_SCORE = 100
 
 
 def apply_validation_score(
@@ -14,6 +16,7 @@ def apply_validation_score(
     now = utc_now_iso()
     score = _starting_score(proxy)
     score += _validation_delta(protocol, connectivity, anonymity)
+    score = clamp_score(score)
 
     connectivity_ok = connectivity is not None and connectivity.ok
     fail_count = proxy.fail_count if connectivity_ok else proxy.fail_count + 1
@@ -38,6 +41,15 @@ def apply_validation_score(
         updates["anonymity"] = anonymity.anonymity
 
     return proxy.model_copy(update=updates)
+
+
+def clamp_score(score: int) -> int:
+    """Keep scores in [0, 100].
+
+    Without a ceiling a long-lived proxy accumulates thousands of points and
+    then survives dozens of failures before it drops out of the elite pool.
+    """
+    return max(MIN_SCORE, min(MAX_SCORE, score))
 
 
 def _starting_score(proxy: ProxyEndpoint) -> int:

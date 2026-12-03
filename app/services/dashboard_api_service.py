@@ -1,4 +1,3 @@
-from collections import defaultdict
 from pathlib import Path
 
 from app.core.config import Settings
@@ -15,7 +14,6 @@ from app.models.dashboard import (
     ValidationJob,
 )
 from app.models.provider import ProviderFetchResult
-from app.models.proxy import ProxyEndpoint
 from app.models.url_import import ProxyListFileType, ProxyUrlImportResponse
 from app.providers.manager import ProviderManager
 from app.services.runtime_activity_service import RuntimeActivityService
@@ -38,68 +36,42 @@ class DashboardApiService:
         self._runtime_activity = runtime_activity
 
     async def get_geo_summary(self) -> GeoSummaryResponse:
-        proxies = await self._store.list_all_proxies()
-        countries: defaultdict[str, list[ProxyEndpoint]] = defaultdict(list)
-        asns: defaultdict[str, list[ProxyEndpoint]] = defaultdict(list)
-        geo_tagged = 0
-
-        for proxy in proxies:
-            if proxy.country:
-                countries[proxy.country].append(proxy)
-            if proxy.asn:
-                asns[proxy.asn].append(proxy)
-            if proxy.country or proxy.asn:
-                geo_tagged += 1
+        # Grouped in SQL: loading and deserializing every proxy for each
+        # dashboard refresh does not scale to tens of thousands of entries.
+        total = sum((await self._store.count_by_pool()).values())
+        geo_tagged = await self._store.count_geo_tagged()
+        countries = await self._store.geo_breakdown("country")
+        asns = await self._store.geo_breakdown("asn")
 
         return GeoSummaryResponse(
             coverage=GeoCoverageSummary(
-                total_proxies=len(proxies),
+                total_proxies=total,
                 geo_tagged_proxies=geo_tagged,
-                unresolved_proxies=max(len(proxies) - geo_tagged, 0),
+                unresolved_proxies=max(total - geo_tagged, 0),
                 geo_enabled=self._settings.geo_enabled,
                 geo_file=self._settings.geo_file,
                 geo_file_exists=Path(self._settings.geo_file).exists(),
             ),
             countries=[
-                GeoCountrySummary(
-                    country=country,
-                    total=len(items),
-                    elite=sum(1 for item in items if item.status == "elite"),
-                    avg_latency_ms=_average_latency(items),
-                )
-                for country, items in sorted(
-                    countries.items(),
-                    key=lambda item: (-len(item[1]), item[0]),
-                )
+                GeoCountrySummary(country=value, total=count, elite=elite, avg_latency_ms=latency)
+                for value, count, elite, latency in countries
             ],
             asns=[
-                GeoAsnSummary(
-                    asn=asn,
-                    total=len(items),
-                    elite=sum(1 for item in items if item.status == "elite"),
-                    avg_latency_ms=_average_latency(items),
-                )
-                for asn, items in sorted(
-                    asns.items(),
-                    key=lambda item: (-len(item[1]), item[0]),
-                )
+                GeoAsnSummary(asn=value, total=count, elite=elite, avg_latency_ms=latency)
+                for value, count, elite, latency in asns
             ],
         )
 
     async def list_provider_summaries(self) -> list[ProviderSummary]:
-        proxies = await self._store.list_all_proxies()
+        source_counts = await self._store.count_by_source()
         configured = {
             provider.name: ProviderSummary(name=provider.name, enabled=provider.enabled)
             for provider in ProviderManager.from_settings(self._settings).providers
         }
         runtime = self._runtime_activity.snapshot_provider_states()
 
-        fetched_counts: dict[str, int] = defaultdict(int)
-        valid_counts: dict[str, int] = defaultdict(int)
-        for proxy in proxies:
-            fetched_counts[proxy.source] += 1
-            if proxy.status in {"checked", "elite"}:
-                valid_counts[proxy.source] += 1
+        fetched_counts = {name: total for name, (total, _) in source_counts.items()}
+        valid_counts = {name: valid for name, (_, valid) in source_counts.items()}
 
         names = set(configured) | set(runtime) | set(fetched_counts)
         summaries: list[ProviderSummary] = []
@@ -225,9 +197,3 @@ class DashboardApiService:
         )
         return self.get_settings()
 
-
-def _average_latency(items: list[ProxyEndpoint]) -> float | None:
-    latencies = [item.latency_ms for item in items if item.latency_ms is not None]
-    if not latencies:
-        return None
-    return sum(latencies) / len(latencies)

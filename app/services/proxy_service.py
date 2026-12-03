@@ -1,5 +1,6 @@
 from app.models.api import ReportProxyRequest
 from app.models.proxy import ProxyEndpoint, ProxyFilters, ProxyPool
+from app.services.scoring_service import clamp_score
 from app.storage.sqlite_store import SQLiteStore
 from app.utils.time import utc_now_iso, utc_plus_seconds_iso
 
@@ -60,7 +61,7 @@ class ProxyService:
         now = utc_now_iso()
         if report.ok:
             updates: dict[str, object] = {
-                "score": proxy.score + 10,
+                "score": clamp_score(proxy.score + 10),
                 "success_count": proxy.success_count + 1,
                 "consecutive_fail_count": 0,
                 "last_checked_at": now,
@@ -75,7 +76,7 @@ class ProxyService:
         fail_count = proxy.fail_count + 1
         consecutive_fail_count = proxy.consecutive_fail_count + 1
         updates = {
-            "score": proxy.score - 20,
+            "score": clamp_score(proxy.score - 20),
             "fail_count": fail_count,
             "consecutive_fail_count": consecutive_fail_count,
             "last_checked_at": now,

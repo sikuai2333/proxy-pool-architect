@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import secrets
+from time import monotonic
 from typing import Literal
 
 from fastapi.security import HTTPBasicCredentials
@@ -10,6 +11,42 @@ from app.core.config import Settings
 from app.models.auth import AuthMethod, AuthSession, AuthStatusResponse
 from app.storage.sqlite_store import SQLiteStore
 from app.utils.time import utc_now_iso, utc_plus_seconds_iso
+
+LOGIN_MAX_FAILURES = 5
+LOGIN_LOCK_SECONDS = 300
+
+
+class LoginThrottle:
+    """Per-client lockout after repeated failed logins (in-memory)."""
+
+    def __init__(
+        self,
+        max_failures: int = LOGIN_MAX_FAILURES,
+        lock_seconds: int = LOGIN_LOCK_SECONDS,
+    ) -> None:
+        self._max_failures = max_failures
+        self._lock_seconds = lock_seconds
+        self._failures: dict[str, list[float]] = {}
+
+    def retry_after(self, client: str) -> int:
+        """Seconds the client still has to wait, or 0 when it may try."""
+        now = monotonic()
+        recent = [t for t in self._failures.get(client, []) if now - t < self._lock_seconds]
+        if recent:
+            self._failures[client] = recent
+        else:
+            self._failures.pop(client, None)
+        if len(recent) < self._max_failures:
+            return 0
+        return max(int(self._lock_seconds - (now - recent[0])) + 1, 1)
+
+    def record_failure(self, client: str) -> None:
+        if len(self._failures) > 10_000:
+            self._failures.clear()
+        self._failures.setdefault(client, []).append(monotonic())
+
+    def record_success(self, client: str) -> None:
+        self._failures.pop(client, None)
 
 
 class AuthenticatedAdmin(AuthSession):

@@ -9,10 +9,20 @@ interface ProviderUrlImportFormProps {
   onImported: () => Promise<void>;
 }
 
-const fileTypeOptions: ProxyUrlImportFileType[] = ["auto", "http", "socks5", "all", "clash", "v2ray"];
+const fileTypeOptions: ProxyUrlImportFileType[] = [
+  "auto",
+  "http",
+  "socks4",
+  "socks5",
+  "all",
+  "clash",
+  "v2ray"
+];
 const fileTypeLabels: Record<ProxyUrlImportFileType, TranslationKey> = {
   auto: "providers.fileType.auto",
   http: "providers.fileType.http",
+  https: "providers.fileType.http",
+  socks4: "providers.fileType.socks4",
   socks5: "providers.fileType.socks5",
   all: "providers.fileType.all",
   clash: "providers.fileType.clash",

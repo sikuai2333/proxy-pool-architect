@@ -36,14 +36,20 @@ class Settings(BaseSettings):
     db_path: str = "data/proxy_pool.db"
 
     provider_static_enabled: bool = True
-    provider_static_proxies: list[str] = Field(default_factory=list)
+    provider_static_proxies: Annotated[list[str], NoDecode] = Field(default_factory=list)
     provider_url_lists_enabled: bool = False
-    provider_url_list_urls: list[str] = Field(default_factory=list)
+    provider_url_list_urls: Annotated[list[str], NoDecode] = Field(default_factory=list)
     provider_url_timeout_seconds: float = Field(default=10.0, gt=0)
     provider_url_concurrency: int = Field(default=5, ge=1)
+    provider_url_max_bytes: int = Field(default=5 * 1024 * 1024, ge=1024)
+    provider_source_max_proxies: int | None = Field(default=20000, ge=1)
     provider_config_file: str = "config/providers.yaml"
+    # Built-in catalog of public proxy lists. Off by default so tests and
+    # API-only runs stay network-free; the Docker image turns it on.
+    provider_source_catalog_enabled: bool = False
+    provider_source_catalog_file: str = "config/github_proxy_sources.yaml"
     provider_plugin_allowed_prefixes: list[str] = Field(default_factory=lambda: ["app.providers."])
-    github_mirrors: list[str] = Field(default_factory=list)
+    github_mirrors: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     geo_enabled: bool = False
     geo_file: str = "config/geo.csv"
@@ -51,8 +57,18 @@ class Settings(BaseSettings):
     validate_concurrency: int = Field(default=100, ge=1)
     validate_timeout_seconds: float = Field(default=10.0, gt=0)
     test_url: str = "https://httpbin.org/ip"
-    anonymity_test_url: str = "https://httpbin.org/headers"
+    # Marker the genuine TEST_URL response always contains; guards against
+    # proxies that answer 200 with their own page. Empty string disables it.
+    test_expect_text: str = "origin"
+    # Must be plain http:// - through https:// a proxy cannot add headers, so
+    # every proxy would look "elite".
+    anonymity_test_url: str = "http://httpbin.org/get"
     validator_original_ip: str | None = None
+    # Echo endpoint used to auto-detect this host's public IP when
+    # VALIDATOR_ORIGINAL_IP is not set.
+    validator_ip_echo_url: str = "http://httpbin.org/ip"
+    revalidate_interval_seconds: int = Field(default=1800, ge=60)
+    dead_retention_seconds: int = Field(default=86400, ge=60)
     min_elite_score: int = 80
     cooldown_seconds: int = Field(default=1800, ge=1)
     session_affinity_ttl_seconds: int = Field(default=3600, ge=1)
@@ -67,7 +83,7 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = False
     fetch_interval_seconds: int = Field(default=1800, ge=1)
     validate_interval_seconds: int = Field(default=600, ge=1)
-    validate_batch_size: int = Field(default=100, ge=1)
+    validate_batch_size: int = Field(default=300, ge=1)
     metrics_enabled: bool = True
     safe_authorized_targets_only: bool = True
     safe_block_private_networks: bool = True
@@ -83,7 +99,13 @@ class Settings(BaseSettings):
         if not isinstance(values, dict):
             return values
 
-        for field_name in ("cors_allowed_origins", "allowed_hosts", "github_mirrors"):
+        for field_name in (
+            "cors_allowed_origins",
+            "allowed_hosts",
+            "github_mirrors",
+            "provider_static_proxies",
+            "provider_url_list_urls",
+        ):
             value = values.get(field_name)
             if value is None or isinstance(value, list):
                 continue

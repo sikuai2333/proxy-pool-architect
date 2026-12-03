@@ -2,7 +2,9 @@ from typing import Literal
 
 from pydantic import AnyHttpUrl, BaseModel, Field
 
-ProxyListFileType = Literal["auto", "http", "socks5", "all", "clash", "v2ray"]
+ProxyListFileType = Literal[
+    "auto", "http", "https", "socks4", "socks5", "all", "clash", "v2ray"
+]
 SubscriptionDetectedFormat = Literal[
     "plain_text",
     "clash_yaml",

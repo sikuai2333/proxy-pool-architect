@@ -76,7 +76,22 @@ export class DashboardApiError extends Error {
 }
 
 function getDefaultMode(): DashboardDataMode {
-  return import.meta.env.VITE_DASHBOARD_DATA_MODE === "live" ? "live" : "mock";
+  // An explicit setting always wins. Without one, a production build talks to
+  // the real backend; only the dev server (`pnpm dev`) defaults to mock data.
+  // Previously the default was always "mock", so the dashboard shipped in the
+  // Docker image showed invented proxies instead of the real pool.
+  const configured = import.meta.env.VITE_DASHBOARD_DATA_MODE;
+  if (configured === "live" || configured === "mock") {
+    return configured;
+  }
+  return import.meta.env.PROD ? "live" : "mock";
+}
+
+function getDefaultBaseUrl(): string {
+  // The backend serves this dashboard and its API from the same origin under
+  // /api, so a relative base works from any machine. An absolute
+  // http://localhost:8000 would point at the visitor's own computer.
+  return import.meta.env.PROD ? "/api" : "http://localhost:8000/api";
 }
 
 function getDefaultTimeoutMs() {
@@ -230,7 +245,9 @@ export function createDashboardApiClient(
 ): DashboardApiClient {
   const mode = options.mode ?? getDefaultMode();
   const mockDelayMs = options.mockDelayMs ?? 120;
-  const baseUrl = options.baseUrl ?? import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+  const baseUrl = (
+    options.baseUrl ?? import.meta.env.VITE_API_BASE_URL ?? getDefaultBaseUrl()
+  ).replace(/\/+$/, "");
   const timeoutMs = options.timeoutMs ?? getDefaultTimeoutMs();
   const proxyCache = new Map<string, ProxyEndpoint>();
 
@@ -535,17 +552,10 @@ export function createDashboardApiClient(
         return getMockValidationJobs(limit, offset, mockDelayMs);
       }
 
-      try {
-        return await fetchJson<LiveValidationJobsResponse>(
+      // Live mode never falls back to mock data: a missing endpoint is an error.
+      return fetchJson<LiveValidationJobsResponse>(
           buildPaginationPath("/validation/jobs", limit, offset)
         );
-      } catch (error) {
-        if (!(error instanceof DashboardApiError) || error.status !== 404) {
-          throw error;
-        }
-
-        return getMockValidationJobs(limit, offset, mockDelayMs);
-      }
     },
 
     async listEvents(limit = 20, offset = 0) {
@@ -553,15 +563,8 @@ export function createDashboardApiClient(
         return getMockEvents(limit, offset, mockDelayMs);
       }
 
-      try {
-        return await fetchJson<LiveEventsResponse>(buildPaginationPath("/events", limit, offset));
-      } catch (error) {
-        if (!(error instanceof DashboardApiError) || error.status !== 404) {
-          throw error;
-        }
-
-        return getMockEvents(limit, offset, mockDelayMs);
-      }
+      // Live mode never falls back to mock data: a missing endpoint is an error.
+      return fetchJson<LiveEventsResponse>(buildPaginationPath("/events", limit, offset));
     },
 
     async getSettings() {
@@ -569,15 +572,8 @@ export function createDashboardApiClient(
         return getMockSettings(mockDelayMs);
       }
 
-      try {
-        return await fetchJson<LiveSettingsResponse>("/settings");
-      } catch (error) {
-        if (!(error instanceof DashboardApiError) || error.status !== 404) {
-          throw error;
-        }
-
-        return getMockSettings(mockDelayMs);
-      }
+      // Live mode never falls back to mock data: a missing endpoint is an error.
+      return fetchJson<LiveSettingsResponse>("/settings");
     },
 
     async updateSettings(settings) {
@@ -585,21 +581,14 @@ export function createDashboardApiClient(
         return updateMockSettings(settings, mockDelayMs);
       }
 
-      try {
-        return await fetchJson<LiveSettingsResponse>("/settings", {
+      // Live mode never falls back to mock data: a missing endpoint is an error.
+      return fetchJson<LiveSettingsResponse>("/settings", {
           method: "PATCH",
           headers: {
             "Content-Type": "application/json"
           },
           body: JSON.stringify(settings)
         });
-      } catch (error) {
-        if (!(error instanceof DashboardApiError) || error.status !== 404) {
-          throw error;
-        }
-
-        return updateMockSettings(settings, mockDelayMs);
-      }
     }
   };
 }

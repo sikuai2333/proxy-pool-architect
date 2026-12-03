@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
+from loguru import logger
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import FileResponse, RedirectResponse
 
@@ -20,6 +21,7 @@ from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.scheduler import SchedulerService
 from app.gateway.proxy_gateway import ProxyGateway
+from app.services.auth_service import LoginThrottle
 from app.services.geo_enrich import enrich_in_background
 from app.services.geo_service import GeoResolver
 from app.services.runtime_activity_service import RuntimeActivityService
@@ -62,6 +64,21 @@ def create_app() -> FastAPI:
         runtime_activity=app.state.runtime_activity,
     )
     app.state.metrics_enabled = settings.metrics_enabled
+    app.state.login_throttle = LoginThrottle()
+    if not settings.auth_enabled:
+        logger.warning(
+            "AUTH_ENABLED is false: every API endpoint (delete, URL import, settings) "
+            "is open to anyone who can reach port {}. Enable auth unless the port is "
+            "only reachable from trusted machines.",
+            settings.app_port,
+        )
+    if settings.gateway_enabled and settings.gateway_host not in {"127.0.0.1", "::1", "localhost"}:
+        logger.warning(
+            "Proxy gateway listens on {}:{} without authentication; anyone who can "
+            "reach it can relay traffic through the pool.",
+            settings.gateway_host,
+            settings.gateway_port,
+        )
 
     # --- Proxy gateway ---
     if settings.gateway_enabled:

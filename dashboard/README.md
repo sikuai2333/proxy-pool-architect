@@ -2,7 +2,8 @@
 
 This is the React dashboard for ProxyPool Architect. It currently includes the Phase 0 shell, the
 Phase 1 Proxies workflow, the Phase 2 live API client, and the Phase 3 Geo, Providers, Validation,
-and Logs pages. It runs in mock mode by default and can switch to live backend mode.
+and Logs pages. The dev server (`pnpm dev`) runs in mock mode by default; a production build (`pnpm build`)
+defaults to the live backend at `/api` on the same origin.
 
 ## Commands
 
@@ -24,7 +25,7 @@ http://localhost:5173
 
 ```env
 VITE_DASHBOARD_DATA_MODE=mock
-VITE_API_BASE_URL=http://localhost:8000
+VITE_API_BASE_URL=http://localhost:8000/api
 VITE_API_REQUEST_TIMEOUT_MS=4000
 ```
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
-from ipaddress import ip_address
 from urllib.parse import urlparse
 
 import httpx
@@ -12,10 +11,14 @@ from app.models.proxy import ProxyEndpoint
 from app.models.url_import import ProxyListFileType, ProxyUrlImportResponse
 from app.services.geo_service import GeoResolver
 from app.storage.sqlite_store import SQLiteStore
-from app.utils.github_mirror import build_mirror_urls, log_mirror_attempt
+from app.utils.github_mirror import (
+    build_mirror_urls,
+    log_mirror_attempt,
+    remember_working_url,
+)
 from app.utils.proxy_text import parse_subscription_content
+from app.utils.safe_fetch import SafeFetchError, fetch_text, is_private_host_literal
 
-MAX_PROXY_URL_BYTES = 1_048_576
 _SOURCE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -50,8 +53,8 @@ class ProxyUrlImportService:
         parsed = parse_subscription_content(content, file_type=file_type, source=source)
         unique_proxies = self._deduplicate(parsed.proxies)
 
-        for proxy in unique_proxies:
-            await self._store.add_proxy("raw", self._enrich(proxy))
+        # Insert-if-new: importing a list must not reset proxies already validated.
+        await self._store.add_new_raw_proxies([self._enrich(proxy) for proxy in unique_proxies])
 
         return ProxyUrlImportResponse(
             source=source,
@@ -72,35 +75,35 @@ class ProxyUrlImportService:
     async def _download_text(self, url: str) -> str:
         mirrors = self._settings.github_mirrors or None
         urls_to_try = build_mirror_urls(url, mirrors)
+        block_private = self._settings.safe_block_private_networks
 
-        last_exc: Exception | None = None
+        last_error: SafeFetchError | None = None
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(self._settings.provider_url_timeout_seconds),
-            follow_redirects=True,
         ) as client:
             for try_url in urls_to_try:
                 if try_url != url:
                     log_mirror_attempt(try_url, url)
                 try:
-                    response = await client.get(try_url)
-                except httpx.HTTPError as exc:
-                    last_exc = exc
-                    continue
-
-                if response.status_code >= 400:
-                    last_exc = RuntimeError(f"HTTP {response.status_code}")
-                    continue
-
-                if len(response.content) > MAX_PROXY_URL_BYTES:
-                    raise ProxyUrlImportError(
-                        f"proxy URL content exceeds {MAX_PROXY_URL_BYTES} bytes",
-                        status_code=413,
+                    # fetch_text re-checks every redirect hop and the resolved
+                    # addresses, and enforces the size cap while streaming.
+                    content = await fetch_text(
+                        client,
+                        try_url,
+                        max_bytes=self._settings.provider_url_max_bytes,
+                        block_private=block_private,
                     )
-                return response.text
+                except SafeFetchError as exc:
+                    if exc.status_code in {400, 413}:
+                        raise ProxyUrlImportError(str(exc), status_code=exc.status_code) from exc
+                    last_error = exc
+                    continue
+                remember_working_url(url, try_url)
+                return content
 
         raise ProxyUrlImportError(
             f"failed to fetch proxy URL (tried {len(urls_to_try)} mirrors): "
-            f"{last_exc.__class__.__name__ if last_exc else 'unknown'}",
+            f"{last_error if last_error else 'unknown'}",
             status_code=502,
         )
 
@@ -112,7 +115,7 @@ class ProxyUrlImportService:
             raise ProxyUrlImportError("proxy URL host is required", status_code=400)
         if (
             self._settings.safe_block_private_networks
-            and _is_private_host(parsed.hostname)
+            and is_private_host_literal(parsed.hostname)
         ):
             raise ProxyUrlImportError(
                 "private or local source URLs are blocked by settings",
@@ -161,25 +164,6 @@ class ProxyUrlImportService:
         if self._geo_resolver is None:
             return proxy
         return self._geo_resolver.enrich(proxy)
-
-
-def _is_private_host(host: str) -> bool:
-    if host.casefold() == "localhost":
-        return True
-
-    stripped = host.strip("[]")
-    try:
-        address = ip_address(stripped)
-    except ValueError:
-        return False
-    return (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_reserved
-        or address.is_unspecified
-    )
 
 
 def _sanitize_source_part(value: str) -> str:

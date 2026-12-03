@@ -129,6 +129,14 @@ Provider fetching runs without proxy validation:
 
 For YAML configuration, copy `config/providers.yaml.example` to `config/providers.yaml`.
 
+### Public source catalog
+
+`config/github_proxy_sources.yaml` lists maintained public proxy lists (each verified reachable
+and recently updated). Set `PROVIDER_SOURCE_CATALOG_ENABLED=true` (already set in the Docker
+image) to collect from all of them; each entry becomes its own provider so the dashboard shows
+per-source counts. Disable a single source with `enabled: false`. A fetch only inserts proxies
+that are not known yet, so already validated proxies keep their pool and score.
+
 ## Validation Layer
 
 - `ProtocolValidator` checks supported proxy scheme and endpoint shape.
@@ -296,8 +304,17 @@ as the starting point.
 | `LOG_JSON` | `false` | Emit structured JSON logs |
 | `PROVIDER_STATIC_ENABLED` | `true` | Enable static proxy provider |
 | `PROVIDER_STATIC_PROXIES` | `[]` | JSON array of static proxy URLs |
+| `PROVIDER_SOURCE_CATALOG_ENABLED` | `false` (`true` in the Docker image) | Collect from every source in `config/github_proxy_sources.yaml` |
+| `PROVIDER_SOURCE_CATALOG_FILE` | `config/github_proxy_sources.yaml` | Source catalog path |
+| `PROVIDER_URL_MAX_BYTES` | `5242880` | Per-source download size cap |
+| `PROVIDER_SOURCE_MAX_PROXIES` | `20000` | Per-source proxy count cap |
 | `PROVIDER_URL_LISTS_ENABLED` | `false` | Enable URL list provider |
-| `PROVIDER_URL_LIST_URLS` | `[]` | JSON array of text proxy list URLs |
+| `PROVIDER_URL_LIST_URLS` | `[]` | Text proxy list URLs (comma-separated or JSON array) |
+| `TEST_EXPECT_TEXT` | `origin` | Text the `TEST_URL` response must contain (rejects hijacked "200 OK" pages) |
+| `ANONYMITY_TEST_URL` | `http://httpbin.org/get` | Header echo endpoint; must be plain `http://` |
+| `VALIDATOR_ORIGINAL_IP` | auto-detected | This host's public IP, used to spot transparent proxies |
+| `REVALIDATE_INTERVAL_SECONDS` | `1800` | Re-check validated proxies older than this |
+| `DEAD_RETENTION_SECONDS` | `86400` | Delete dead proxies after this long |
 | `PROVIDER_URL_TIMEOUT_SECONDS` | `10` | Timeout for provider URL requests |
 | `PROVIDER_URL_CONCURRENCY` | `5` | Max concurrent provider URL requests |
 | `PROVIDER_CONFIG_FILE` | `config/providers.yaml` | Optional YAML provider config |
