@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from time import perf_counter
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -17,10 +18,12 @@ from app.storage.sqlite_store import SQLiteStore
 from app.utils.time import utc_now_iso
 from app.validators.anonymity import AnonymityValidator
 from app.validators.connectivity import ConnectivityValidator
+from app.validators.original_ip import OriginalIpResolver
 from app.validators.protocol import ProtocolValidator
 
 FETCH_JOB_ID = "fetch_proxies"
 VALIDATE_JOB_ID = "validate_proxies"
+FIRST_VALIDATE_DELAY_SECONDS = 20
 
 
 class SchedulerService:
@@ -36,6 +39,11 @@ class SchedulerService:
         self._scheduler = AsyncIOScheduler(timezone="UTC")
         self._registered = False
         self._validate_lock = asyncio.Lock()
+        self._fetch_lock = asyncio.Lock()
+        self._ip_resolver = OriginalIpResolver(
+            settings.validator_ip_echo_url,
+            timeout_seconds=settings.validate_timeout_seconds,
+        )
 
     @property
     def job_ids(self) -> list[str]:
@@ -76,7 +84,22 @@ class SchedulerService:
         async with self._validate_lock:
             return await self._execute_validate_job(limit=limit)
 
+    async def run_fetch_once(self) -> None:
+        await self._run_fetch_job()
+
     def _upsert_jobs(self) -> None:
+        # Run both jobs shortly after start instead of waiting a full interval
+        # (previously a fresh deployment stayed empty for 30 minutes). On a
+        # settings refresh the existing schedule is kept.
+        now = datetime.now(UTC)
+        first_fetch = (
+            {} if self._scheduler.get_job(FETCH_JOB_ID) else {"next_run_time": now}
+        )
+        first_validate = (
+            {}
+            if self._scheduler.get_job(VALIDATE_JOB_ID)
+            else {"next_run_time": now + timedelta(seconds=FIRST_VALIDATE_DELAY_SECONDS)}
+        )
         self._scheduler.add_job(
             self._run_fetch_job,
             trigger=IntervalTrigger(seconds=self._settings.fetch_interval_seconds),
@@ -84,7 +107,8 @@ class SchedulerService:
             replace_existing=True,
             max_instances=1,
             coalesce=True,
-            misfire_grace_time=30,
+            misfire_grace_time=300,
+            **first_fetch,
         )
         self._scheduler.add_job(
             self._run_validate_job,
@@ -93,10 +117,15 @@ class SchedulerService:
             replace_existing=True,
             max_instances=1,
             coalesce=True,
-            misfire_grace_time=30,
+            misfire_grace_time=300,
+            **first_validate,
         )
 
     async def _run_fetch_job(self) -> None:
+        async with self._fetch_lock:
+            await self._execute_fetch_job()
+
+    async def _execute_fetch_job(self) -> None:
         started_at = perf_counter()
         self._runtime_activity.record_event(
             "fetch_started",
@@ -118,7 +147,7 @@ class SchedulerService:
                 "warning",
                 f"Fetch job failed: {exc.__class__.__name__}",
             )
-            logger.warning("Fetch job failed: {}", exc.__class__.__name__)
+            logger.opt(exception=exc).warning("Fetch job failed: {}", exc.__class__.__name__)
             return
 
         self._runtime_activity.record_provider_fetch_results(
@@ -128,12 +157,25 @@ class SchedulerService:
         self._runtime_activity.record_event(
             "fetch_finished",
             "info",
-            f"Fetch job stored {len(report.stored)} proxies in raw pool.",
+            (
+                f"Fetch job collected {len(report.stored)} unique proxies, "
+                f"{report.new_count} new in raw pool."
+            ),
             created_at=report.fetched_at,
         )
+        failed = [result.name for result in report.provider_results if result.error]
+        if failed:
+            self._runtime_activity.record_event(
+                "fetch_provider_failed",
+                "warning",
+                f"{len(failed)} provider(s) failed: {', '.join(failed[:10])}",
+                created_at=report.fetched_at,
+            )
         logger.info(
-            "Fetch job finished: count={} duration_ms={}",
+            "Fetch job finished: unique={} new={} failed_providers={} duration_ms={}",
             len(report.stored),
+            report.new_count,
+            len(failed),
             self._elapsed_ms(started_at),
         )
 
@@ -153,30 +195,59 @@ class SchedulerService:
             created_at=job_started_at,
         )
         logger.info("Validate job started")
+        batch_size = limit or self._settings.validate_batch_size
         try:
+            original_ips: set[str] = set()
+            if self._settings.validator_original_ip:
+                original_ips.add(self._settings.validator_original_ip)
+            else:
+                original_ips = await self._ip_resolver.resolve()
             service = ValidateService(
                 store=self._store,
                 protocol_validator=ProtocolValidator(),
                 connectivity_validator=ConnectivityValidator(
                     test_url=self._settings.test_url,
                     timeout_seconds=self._settings.validate_timeout_seconds,
+                    expect_text=self._settings.test_expect_text,
                 ),
                 anonymity_validator=AnonymityValidator(
                     test_url=self._settings.anonymity_test_url,
                     timeout_seconds=self._settings.validate_timeout_seconds,
-                    original_ip=self._settings.validator_original_ip,
+                    original_ips=original_ips,
                 ),
                 concurrency=self._settings.validate_concurrency,
                 min_elite_score=self._settings.min_elite_score,
                 cooldown_seconds=self._settings.cooldown_seconds,
             )
-            released = await CooldownService(self._store).release_expired(
-                limit=limit or self._settings.validate_batch_size,
+            released = await CooldownService(self._store).release_expired(limit=batch_size)
+
+            # Already validated proxies go stale quickly (free proxies live for
+            # minutes to hours), so part of every batch re-checks the oldest
+            # checked/elite entries instead of only ever looking at raw ones.
+            stale_before = (
+                datetime.now(UTC)
+                - timedelta(seconds=self._settings.revalidate_interval_seconds)
+            ).isoformat()
+            stale = await self._store.list_stale_validated(
+                stale_before,
+                limit=max(batch_size // 3, 1),
             )
-            outcomes = await service.validate_pool(
-                pool="raw",
-                limit=limit or self._settings.validate_batch_size,
-            )
+            raw = await self._store.list_raw_for_validation(limit=batch_size - len(stale))
+            if len(raw) < batch_size - len(stale):
+                known = {proxy.id for proxy in stale}
+                extra = await self._store.list_stale_validated(
+                    stale_before,
+                    limit=batch_size - len(raw),
+                )
+                stale.extend(proxy for proxy in extra if proxy.id not in known)
+                stale = stale[: batch_size - len(raw)]
+            outcomes = await service.validate_proxies([*stale, *raw])
+
+            dead_before = (
+                datetime.now(UTC) - timedelta(seconds=self._settings.dead_retention_seconds)
+            ).isoformat()
+            purged = await self._store.purge_dead(dead_before)
+            await self._store.purge_expired_kv()
         except Exception as exc:
             finished_at = utc_now_iso()
             failed_job = ValidationJob(
@@ -196,7 +267,9 @@ class SchedulerService:
                 f"Validation job failed: {exc.__class__.__name__}",
                 created_at=finished_at,
             )
-            logger.warning("Validate job failed: {}", exc.__class__.__name__)
+            logger.opt(exception=exc).warning(
+                "Validate job failed: {}", exc.__class__.__name__
+            )
             return failed_job
 
         success_count = sum(
@@ -234,9 +307,13 @@ class SchedulerService:
             created_at=finished_at,
         )
         logger.info(
-            "Validate job finished: released={} validated={} duration_ms={}",
+            "Validate job finished: released={} validated={} revalidated={} ok={} "
+            "purged_dead={} duration_ms={}",
             len(released),
             len(outcomes),
+            len(stale),
+            success_count,
+            purged,
             self._elapsed_ms(started_at),
         )
         return finished_job

@@ -326,7 +326,7 @@ describe("dashboard API client", () => {
           JSON.stringify({
             enabled: true,
             authenticated: true,
-            username: "sikuai",
+            username: "admin",
             expires_at: "2026-05-01T12:00:00+08:00",
             auth_method: "session"
           }),
@@ -581,12 +581,13 @@ describe("dashboard API client", () => {
     expect(providers[0].valid_count).toBe(1);
   });
 
-  it("falls back to mock validation jobs when the live endpoint is missing", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ detail: "Not Found" }), {
-        status: 404,
-        headers: { "Content-Type": "application/json" }
-      })
+  it("does not show mock validation jobs when the live endpoint is missing", async () => {
+    const fetchMock = vi.fn().mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ detail: "Not Found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" }
+        })
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -596,10 +597,8 @@ describe("dashboard API client", () => {
       timeoutMs: 1000
     });
 
-    const jobs = await client.listValidationJobs(10, 0);
-
-    expect(jobs.items.length).toBeGreaterThan(0);
-    expect(jobs.items[0].checked_count).toBeGreaterThan(0);
+    await expect(client.listValidationJobs(10, 0)).rejects.toMatchObject({ status: 404 });
+    await expect(client.listEvents(10, 0)).rejects.toMatchObject({ status: 404 });
   });
 
   it("maps paginated live validation jobs and events", async () => {
@@ -676,7 +675,7 @@ describe("dashboard API client", () => {
     );
   });
 
-  it("falls back to mock settings when the live settings endpoint is missing", async () => {
+  it("does not show mock settings when the live settings endpoint is missing", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ detail: "Not Found" }), {
         status: 404,
@@ -691,10 +690,7 @@ describe("dashboard API client", () => {
       timeoutMs: 1000
     });
 
-    const settings = await client.getSettings();
-
-    expect(settings.validate_concurrency).toBeGreaterThan(0);
-    expect(settings.safe_networking.mask_proxy_credentials).toBe(true);
+    await expect(client.getSettings()).rejects.toMatchObject({ status: 404 });
   });
 
   it("times out hanging live requests instead of waiting forever", async () => {

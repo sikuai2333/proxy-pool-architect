@@ -7,6 +7,7 @@ import yaml
 from app.core.config import Settings
 from app.models.provider import ProviderSpec
 from app.models.proxy import ProxyScheme
+from app.models.url_import import ProxyListFileType
 from app.providers.base import ProxyProvider
 from app.providers.clash_subscription_provider import ClashSubscriptionProvider
 from app.providers.core_adapter_provider import CoreAdapterProvider
@@ -47,13 +48,21 @@ def _build_provider(spec: ProviderSpec, settings: Settings) -> ProxyProvider:
             enabled=spec.enabled,
         )
     if provider_type in {"url_list", "url_lists"}:
+        file_type = str(options.get("file_type", "all")).lower()
+        if file_type not in {"http", "https", "socks4", "socks5", "all"}:
+            raise ProviderConfigError(f"unsupported url_list file_type: {file_type}")
         return UrlListProvider(
             urls=_string_list(options.get("urls")),
+            name=str(options.get("name", "url_lists")),
             enabled=spec.enabled,
             timeout_seconds=float(
                 options.get("timeout_seconds", settings.provider_url_timeout_seconds)
             ),
             concurrency=int(options.get("concurrency", settings.provider_url_concurrency)),
+            github_mirrors=settings.github_mirrors or None,
+            file_type=cast(ProxyListFileType, file_type),
+            max_bytes=settings.provider_url_max_bytes,
+            max_proxies=settings.provider_source_max_proxies,
         )
     if provider_type in {
         "clash",

@@ -1,124 +1,200 @@
+# 公开代理列表来源目录。
+#
+# 由 app/providers/source_catalog.py 读取；PROVIDER_SOURCE_CATALOG_ENABLED=true
+# 时每个条目作为一个独立来源采集（Docker 镜像默认开启）。
+#
+# file_type 决定“裸 ip:port”按什么协议入库（行内自带 socks5:// 之类前缀的以前缀为准）：
+#   http / https / socks4 / socks5 / all（all = 没有前缀的一律当 http）
+# 注意：公开列表里叫 “https” 的文件，指的是“能代理 HTTPS 目标的 HTTP 代理”，
+# 不是“与代理之间走 TLS”，所以下面一律按 http 入库（file_type: https 表示后者）。
+# enabled: false 可以单独停掉某个来源。
+#
+# 每个来源都在 2026-12-04 实测过：能访问、当天或前一天还在更新、解析结果与行数相符。
+# 已移除的来源及原因见文件末尾。公开免费代理绝大多数是不可用的，入池前一律要过验证器。
+
 sources:
-  # ── 1. TheSpeedX/PROXY-List (14k+ stars, daily auto-update) ──
+  # ── TheSpeedX/PROXY-List ──
   - name: thespeedx-http
     repo: https://github.com/TheSpeedX/PROXY-List
     file_type: http
     url: https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt
-    notes: Bare host:port HTTP list. Auto-updated daily, ~41M proxies total.
+    notes: 裸 ip:port，每日更新
 
   - name: thespeedx-socks4
     repo: https://github.com/TheSpeedX/PROXY-List
     file_type: socks4
     url: https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks4.txt
-    notes: Bare host:port SOCKS4 list. Auto-updated daily.
+    notes: 裸 ip:port，每日更新
 
   - name: thespeedx-socks5
     repo: https://github.com/TheSpeedX/PROXY-List
     file_type: socks5
     url: https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt
-    notes: Bare host:port SOCKS5 list. Auto-updated daily.
+    notes: 裸 ip:port，每日更新
 
-  # ── 2. monosans/proxy-list (daily, GitHub Actions, cleanest quality) ──
+  # ── monosans/proxy-list ──
   - name: monosans-http
     repo: https://github.com/monosans/proxy-list
     file_type: http
     url: https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt
-    notes: Bare host:port HTTP list. GitHub Actions auto-update daily.
+    notes: 裸 ip:port，上游已做过一轮存活筛选
 
   - name: monosans-socks4
     repo: https://github.com/monosans/proxy-list
     file_type: socks4
     url: https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks4.txt
-    notes: Bare host:port SOCKS4 list. GitHub Actions auto-update daily.
+    notes: 裸 ip:port，上游已做过一轮存活筛选
 
   - name: monosans-socks5
     repo: https://github.com/monosans/proxy-list
     file_type: socks5
     url: https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt
-    notes: Bare host:port SOCKS5 list. GitHub Actions auto-update daily.
+    notes: 裸 ip:port，上游已做过一轮存活筛选
 
-  # ── 3. hookzof/socks5_list (daily, SOCKS5 only) ──
+  # ── hookzof/socks5_list ──
   - name: hookzof-socks5
     repo: https://github.com/hookzof/socks5_list
     file_type: socks5
     url: https://raw.githubusercontent.com/hookzof/socks5_list/master/proxy.txt
-    notes: Bare host:port SOCKS5 list. Automated daily update, go-to SOCKS5 source.
+    notes: 裸 ip:port
 
-  # ── 4. clarketm/proxy-list (mixed protocols) ──
-  - name: clarketm-mixed
-    repo: https://github.com/clarketm/proxy-list
-    file_type: http
-    url: https://raw.githubusercontent.com/clarketm/proxy-list/master/proxy-list-raw.txt
-    notes: Bare host:port mixed list. Includes country/speed/uptime metadata.
-
-  # ── 5. mmpx12/proxy-list (daily, all protocols) ──
+  # ── mmpx12/proxy-list ──
   - name: mmpx12-http
     repo: https://github.com/mmpx12/proxy-list
     file_type: http
     url: https://raw.githubusercontent.com/mmpx12/proxy-list/master/http.txt
-    notes: Bare host:port HTTP list. Updated daily.
+    notes: 裸 ip:port。同仓库 socks4/socks5 文件自 2026-11-23 起停更且首行是报错文本，未收录
 
-  - name: mmpx12-socks5
-    repo: https://github.com/mmpx12/proxy-list
-    file_type: socks5
-    url: https://raw.githubusercontent.com/mmpx12/proxy-list/master/socks5.txt
-    notes: Bare host:port SOCKS5 list. Updated daily.
-
-  # ── 6. proxifly/free-proxy-list (full URLs, every 5 min) ──
+  # ── proxifly/free-proxy-list ──
   - name: proxifly-http
     repo: https://github.com/proxifly/free-proxy-list
-    file_type: all
+    file_type: http
     url: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/http/data.txt
-    notes: Full http:// URLs. Updated every 5 minutes.
+    notes: 每行带协议前缀。socks5 文件与 hookzof 内容完全相同，未重复收录
 
-  - name: proxifly-socks5
+  - name: proxifly-socks4
     repo: https://github.com/proxifly/free-proxy-list
-    file_type: all
-    url: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks5/data.txt
-    notes: Full socks5:// URLs. Updated every 5 minutes.
+    file_type: socks4
+    url: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks4/data.txt
+    notes: 每行带协议前缀。socks5 文件与 hookzof 内容完全相同，未重复收录
 
-  # ── 7. iplocate/free-proxy-list (every 30 min) ──
+  # ── iplocate/free-proxy-list ──
   - name: iplocate-http
     repo: https://github.com/iplocate/free-proxy-list
     file_type: http
     url: https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/http.txt
-    notes: Bare host:port HTTP list. Updated every 30 minutes.
+    notes: 裸 ip:port
+
+  - name: iplocate-https
+    repo: https://github.com/iplocate/free-proxy-list
+    file_type: http
+    url: https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/https.txt
+    notes: 裸 ip:port
+
+  - name: iplocate-socks4
+    repo: https://github.com/iplocate/free-proxy-list
+    file_type: socks4
+    url: https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks4.txt
+    notes: 裸 ip:port
 
   - name: iplocate-socks5
     repo: https://github.com/iplocate/free-proxy-list
     file_type: socks5
     url: https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks5.txt
-    notes: Bare host:port SOCKS5 list. Updated every 30 minutes.
+    notes: 裸 ip:port
 
-  # ── 8. databay-labs/free-proxy-list (daily, all protocols) ──
-  - name: databay-http
-    repo: https://github.com/databay-labs/free-proxy-list
-    file_type: http
-    url: https://raw.githubusercontent.com/databay-labs/free-proxy-list/master/http.txt
-    notes: Bare host:port HTTP list. Updated daily.
-
-  - name: databay-socks5
-    repo: https://github.com/databay-labs/free-proxy-list
-    file_type: socks5
-    url: https://raw.githubusercontent.com/databay-labs/free-proxy-list/master/socks5.txt
-    notes: Bare host:port SOCKS5 list. Updated daily.
-
-  # ── 9. MuRongPIG/Proxy-Master (daily, all protocols) ──
-  - name: proxymaster-http
-    repo: https://github.com/MuRongPIG/Proxy-Master
-    file_type: http
-    url: https://raw.githubusercontent.com/MuRongPIG/Proxy-Master/main/http.txt
-    notes: Bare host:port HTTP list. Updated daily.
-
-  - name: proxymaster-socks5
-    repo: https://github.com/MuRongPIG/Proxy-Master
-    file_type: socks5
-    url: https://raw.githubusercontent.com/MuRongPIG/Proxy-Master/main/socks5.txt
-    notes: Bare host:port SOCKS5 list. Updated daily.
-
-  # ── 10. zloi-user/hideip.me (daily) ──
+  # ── zloi-user/hideip.me ──
   - name: hideip-http
     repo: https://github.com/zloi-user/hideip.me
     file_type: http
     url: https://raw.githubusercontent.com/zloi-user/hideip.me/main/http.txt
-    notes: Bare host:port HTTP list. Updated daily from hideip.me.
+    notes: 格式 ip:port:国家
+
+  - name: hideip-https
+    repo: https://github.com/zloi-user/hideip.me
+    file_type: http
+    url: https://raw.githubusercontent.com/zloi-user/hideip.me/main/https.txt
+    notes: 格式 ip:port:国家
+
+  - name: hideip-socks4
+    repo: https://github.com/zloi-user/hideip.me
+    file_type: socks4
+    url: https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks4.txt
+    notes: 格式 ip:port:国家
+
+  - name: hideip-socks5
+    repo: https://github.com/zloi-user/hideip.me
+    file_type: socks5
+    url: https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks5.txt
+    notes: 格式 ip:port:国家
+
+  # ── roosterkid/openproxylist ──
+  - name: roosterkid-https
+    repo: https://github.com/roosterkid/openproxylist
+    file_type: http
+    url: https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt
+    notes: 裸 ip:port，每小时更新
+
+  - name: roosterkid-socks4
+    repo: https://github.com/roosterkid/openproxylist
+    file_type: socks4
+    url: https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS4_RAW.txt
+    notes: 裸 ip:port，每小时更新
+
+  - name: roosterkid-socks5
+    repo: https://github.com/roosterkid/openproxylist
+    file_type: socks5
+    url: https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS5_RAW.txt
+    notes: 裸 ip:port，每小时更新
+
+  # ── dpangestuw/Free-Proxy ──
+  - name: dpangestuw-http
+    repo: https://github.com/dpangestuw/Free-Proxy
+    file_type: http
+    url: https://raw.githubusercontent.com/dpangestuw/Free-Proxy/main/http_proxies.txt
+    notes: 裸 ip:port，含重复行（入库时去重）
+
+  - name: dpangestuw-socks5
+    repo: https://github.com/dpangestuw/Free-Proxy
+    file_type: socks5
+    url: https://raw.githubusercontent.com/dpangestuw/Free-Proxy/main/socks5_proxies.txt
+    notes: 裸 ip:port，含重复行（入库时去重）
+
+  # ── sunny9577/proxy-scraper ──
+  - name: sunny9577-http
+    repo: https://github.com/sunny9577/proxy-scraper
+    file_type: http
+    url: https://raw.githubusercontent.com/sunny9577/proxy-scraper/master/generated/http_proxies.txt
+    notes: 裸 ip:port
+
+  # ── Vann-Dev/proxy-list ──
+  - name: vanndev-http
+    repo: https://github.com/Vann-Dev/proxy-list
+    file_type: http
+    url: https://raw.githubusercontent.com/Vann-Dev/proxy-list/main/proxies/http.txt
+    notes: 裸 ip:port
+
+  # ── 非 GitHub 来源 ──
+  - name: proxyscrape-all
+    repo: https://proxyscrape.com/free-proxy-list
+    file_type: all
+    url: https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&proxy_format=protocolipport&format=text
+    notes: 每行带协议前缀（http/socks4/socks5 混合）
+
+  - name: geonode-api
+    repo: https://geonode.com/free-proxy-list
+    file_type: all
+    url: https://proxylist.geonode.com/api/proxy-list?limit=500&page=1&sort_by=lastChecked&sort_type=desc
+    notes: JSON 接口，按最近检测时间取前 500 条，协议取自 protocols 字段
+
+# 已移除（2026-12-04 核实）：
+#   clarketm/proxy-list            最后更新 2023-03-24
+#   MuRongPIG/Proxy-Master         最后更新 2025-06-26，http/socks5 各约 10 万行未筛选的大杂烩
+#   databay-labs/free-proxy-list   最后更新 2026-10-19
+#   mmpx12/proxy-list socks5       最后更新 2026-11-23，首行为 "error code: 1015"
+#   proxifly socks5                与 hookzof/socks5_list 内容完全相同
+# 考察后未收录：
+#   jetkai/proxy-list（2023-04 停更）、fate0/proxylist（2022-12 停更）、
+#   vakhov/fresh-proxy-list（2026-02 停更）、r00tee/Proxy-List（2026-08 停更）、
+#   Zaeem20/FREE_PROXIES_LIST（2026-11-14 后未更新）、
+#   ErcinDedeoglu/proxies（2026-11-06 后未更新，http 6.5 万行未筛选）

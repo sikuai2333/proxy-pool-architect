@@ -11,8 +11,16 @@ services:
     env_file:
       - path: .env
         required: false
+    # N3540 / 4 GB NAS: keep the container from starving everything else.
+    mem_limit: 512m
+    cpus: 2.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=4)"]
       interval: 30s
       timeout: 5s
       retries: 3

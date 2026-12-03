@@ -126,7 +126,15 @@ export interface ProviderSummary {
   last_error?: string | null;
 }
 
-export type ProxyUrlImportFileType = "auto" | "http" | "socks5" | "all" | "clash" | "v2ray";
+export type ProxyUrlImportFileType =
+  | "auto"
+  | "http"
+  | "https"
+  | "socks4"
+  | "socks5"
+  | "all"
+  | "clash"
+  | "v2ray";
 export type ProxyUrlImportDetectedFormat =
   | "plain_text"
   | "clash_yaml"

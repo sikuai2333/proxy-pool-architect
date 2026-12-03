@@ -9,7 +9,9 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health", response_model=HealthResponse)
 async def health(request: Request) -> HealthResponse:
+    db_ok = await request.app.state.store.ping()
     return build_health_response(
         get_settings(),
         scheduler_running=bool(request.app.state.scheduler.running),
+        db_ok=db_ok,
     )

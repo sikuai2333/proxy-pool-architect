@@ -100,7 +100,7 @@ dashboard/src/
   components/                ← Reusable UI components
 ```
 
-**Data mode:** `VITE_DASHBOARD_DATA_MODE=live` hits the backend API at `VITE_API_BASE_URL` (default `/api`); `mock` (default for local dev) uses in-memory fixtures.
+**Data mode:** `VITE_DASHBOARD_DATA_MODE=live` hits the backend API at `VITE_API_BASE_URL` (default `/api`); `mock` (default for the dev server only; production builds default to `live`) uses in-memory fixtures. Live mode never falls back to mock data.
 
 ## Key Design Decisions
 

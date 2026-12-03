@@ -34,9 +34,19 @@ class ValidateService:
         pool: ProxyPool = "raw",
         limit: int = 100,
     ) -> list[ProxyValidationOutcome]:
-        proxies = await self._store.list_proxies(pool, limit=limit, offset=0)
+        if pool == "raw":
+            proxies = await self._store.list_raw_for_validation(limit=limit)
+        else:
+            proxies = await self._store.list_proxies(pool, limit=limit, offset=0)
+        return await self.validate_proxies(proxies)
+
+    async def validate_proxies(
+        self,
+        proxies: list[ProxyEndpoint],
+    ) -> list[ProxyValidationOutcome]:
+        """Validate proxies from any pool; each keeps its own source pool."""
         return await asyncio.gather(
-            *(self.validate_proxy(proxy, from_pool=pool) for proxy in proxies)
+            *(self.validate_proxy(proxy, from_pool=proxy.status) for proxy in proxies)
         )
 
     async def validate_proxy(
@@ -57,8 +67,9 @@ class ValidateService:
             updated_proxy = apply_validation_score(proxy, protocol, connectivity, anonymity)
             target_pool = self._target_pool(updated_proxy, protocol, connectivity, anonymity)
             updated_proxy = self._apply_target_state(updated_proxy, target_pool)
-            await self._store.remove_proxy(from_pool, proxy.id)
-            stored_proxy = await self._store.add_proxy(target_pool, updated_proxy)
+            # One upsert moves the proxy between pools; a separate delete would
+            # double the writes and leave a window where the proxy is missing.
+            stored_proxy = await self._store.save_proxy(target_pool, updated_proxy)
 
             return ProxyValidationOutcome(
                 proxy_id=proxy.id,

@@ -118,7 +118,7 @@ def test_anonymity_validator_detects_transparent_proxy() -> None:
     asyncio.run(run())
 
 
-def test_anonymity_validator_marks_unstructured_response_as_anonymous() -> None:
+def test_anonymity_validator_rejects_response_that_is_not_the_echo_endpoint() -> None:
     async def run() -> None:
         transport = httpx.MockTransport(lambda request: httpx.Response(200, text="ok"))
         validator = AnonymityValidator(
@@ -129,8 +129,10 @@ def test_anonymity_validator_marks_unstructured_response_as_anonymous() -> None:
 
         result = await validator.validate(make_proxy())
 
-        assert result.ok is True
-        assert result.anonymity == "anonymous"
+        # A body that is not the echo endpoint's JSON means the proxy answered
+        # with its own page; that is a failed check, not an "anonymous" proxy.
+        assert result.ok is False
+        assert result.error == "unexpected_response"
 
     asyncio.run(run())
 

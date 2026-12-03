@@ -16,13 +16,21 @@ _GITHUB_RAW_HOSTS = {"raw.githubusercontent.com"}
 # Hosts recognized as GitHub releases
 _GITHUB_RELEASE_HOSTS = {"github.com", "releases.githubusercontent.com"}
 
-# Default mirror prefixes (applied to the path after the original host)
+# Default mirror prefixes (the full original URL is appended as the path).
+# Checked 2026-12-04: gh-proxy.com / ghfast.top / gh-proxy.org answered within
+# ~1s, ghproxy.net answered but took ~11s. ghproxy.homeboyc.cn (403 "blocked")
+# and github.akams.cn (404, it is only a directory page) were removed.
 DEFAULT_GITHUB_MIRRORS: list[str] = [
     "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://gh-proxy.org/",
     "https://ghproxy.net/",
-    "https://ghproxy.homeboyc.cn/",
-    "https://github.akams.cn/",
 ]
+
+# Base that worked last time ("" means the original GitHub URL). Remembered so a
+# deployment that cannot reach GitHub directly does not pay the connect timeout
+# on every single source.
+_preferred_base: str | None = None
 
 
 def is_github_url(url: str) -> bool:
@@ -38,8 +46,9 @@ def is_github_url(url: str) -> bool:
 def build_mirror_urls(url: str, mirrors: list[str] | None = None) -> list[str]:
     """Build a list of mirror URLs for a GitHub URL.
 
-    Returns a list starting with the original URL, followed by mirror alternatives.
-    For non-GitHub URLs, returns just the original URL.
+    Returns the original URL followed by mirror alternatives, with the base
+    that succeeded most recently moved to the front. For non-GitHub URLs,
+    returns just the original URL.
     """
     if not is_github_url(url):
         return [url]
@@ -49,10 +58,31 @@ def build_mirror_urls(url: str, mirrors: list[str] | None = None) -> list[str]:
 
     for mirror_base in mirror_list:
         mirror_url = _build_single_mirror(url, mirror_base)
-        if mirror_url and mirror_url != url:
+        if mirror_url and mirror_url != url and mirror_url not in result:
             result.append(mirror_url)
 
+    if _preferred_base:
+        preferred = _build_single_mirror(url, _preferred_base)
+        if preferred in result:
+            result.remove(preferred)
+            result.insert(0, preferred)
     return result
+
+
+def remember_working_url(original_url: str, working_url: str) -> None:
+    """Record which base served ``original_url`` so it is tried first next time."""
+    global _preferred_base
+    if not is_github_url(original_url):
+        return
+    if working_url == original_url:
+        _preferred_base = None
+    elif working_url.endswith(original_url):
+        _preferred_base = working_url[: -len(original_url)]
+
+
+def reset_preferred_mirror() -> None:
+    global _preferred_base
+    _preferred_base = None
 
 
 def _build_single_mirror(url: str, mirror_base: str) -> str | None:

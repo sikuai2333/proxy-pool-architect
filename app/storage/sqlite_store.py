@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from pathlib import Path
 from typing import cast
 
@@ -10,6 +11,7 @@ from app.storage.keys import POOL_NAMES, SELECTION_POOLS
 from app.storage.serializers import deserialize_proxy, serialize_proxy
 
 _DB_PATH_DEFAULT = "data/proxy_pool.db"
+BEST_PROXY_CANDIDATES = 20
 
 
 class SQLiteStore:
@@ -35,9 +37,22 @@ class SQLiteStore:
             self._db = await aiosqlite.connect(self._db_path, uri=use_uri)
             self._db.row_factory = aiosqlite.Row
             await self._db.execute("PRAGMA journal_mode=WAL")
+            await self._db.execute("PRAGMA synchronous=NORMAL")
+            await self._db.execute("PRAGMA busy_timeout=5000")
             await self._db.execute("PRAGMA foreign_keys=ON")
             await self._init_tables(self._db)
+            await self._migrate(self._db)
         return self._db
+
+    async def ping(self) -> bool:
+        """Return True when the database answers a trivial query."""
+        try:
+            db = await self._get_db()
+            async with db.execute("SELECT 1") as cursor:
+                await cursor.fetchone()
+        except Exception:
+            return False
+        return True
 
     async def close(self) -> None:
         if self._db is not None:
@@ -79,9 +94,81 @@ class SQLiteStore:
         )
         await db.commit()
 
+    @staticmethod
+    async def _migrate(db: aiosqlite.Connection) -> None:
+        """Apply additive schema migrations tracked by PRAGMA user_version."""
+        async with db.execute("PRAGMA user_version") as cursor:
+            row = await cursor.fetchone()
+        version = int(row[0]) if row is not None else 0
+
+        if version < 1:
+            async with db.execute("PRAGMA table_info(proxies)") as cursor:
+                existing = {str(item[1]) for item in await cursor.fetchall()}
+            for column, ddl in (
+                ("last_checked_at", "TEXT"),
+                ("cooldown_until", "TEXT"),
+                ("latency_ms", "INTEGER"),
+            ):
+                if column not in existing:
+                    await db.execute(f"ALTER TABLE proxies ADD COLUMN {column} {ddl}")
+            await db.execute(
+                """
+                UPDATE proxies SET
+                    last_checked_at = json_extract(payload, '$.last_checked_at'),
+                    cooldown_until = json_extract(payload, '$.cooldown_until'),
+                    latency_ms = json_extract(payload, '$.latency_ms')
+                """
+            )
+            await db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_proxies_pool_checked "
+                "ON proxies(pool, last_checked_at)"
+            )
+            await db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_kv_expires ON kv_store(expires_at)"
+            )
+            await db.execute("PRAGMA user_version = 1")
+            await db.commit()
+
     # ------------------------------------------------------------------
     # Proxy CRUD
     # ------------------------------------------------------------------
+
+    async def add_new_raw_proxies(self, proxies: list[ProxyEndpoint]) -> int:
+        """Insert unseen proxies into ``raw`` in one transaction.
+
+        Proxies that already exist in any pool are left untouched so that a
+        periodic fetch never resets the score/pool of validated proxies.
+        Returns the number of rows actually inserted.
+        """
+        if not proxies:
+            return 0
+        db = await self._get_db()
+        before = db.total_changes
+        await db.executemany(
+            """
+            INSERT OR IGNORE INTO proxies
+                (id, pool, score, scheme, anonymity, source, country, payload,
+                 last_checked_at, cooldown_until, latency_ms)
+            VALUES (?, 'raw', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    proxy.id,
+                    proxy.score,
+                    proxy.scheme,
+                    proxy.anonymity,
+                    proxy.source,
+                    proxy.country,
+                    serialize_proxy(proxy.model_copy(update={"status": "raw"})),
+                    proxy.last_checked_at,
+                    None,
+                    proxy.latency_ms,
+                )
+                for proxy in proxies
+            ],
+        )
+        await db.commit()
+        return db.total_changes - before
 
     async def add_proxy(self, pool: ProxyPool, proxy: ProxyEndpoint) -> ProxyEndpoint:
         stored = proxy.model_copy(update={"status": pool})
@@ -105,27 +192,17 @@ class SQLiteStore:
 
     async def remove_proxy(self, pool: ProxyPool, proxy_id: str) -> bool:
         db = await self._get_db()
-        async with db.execute(
-            "SELECT id FROM proxies WHERE id = ? AND pool = ?", (proxy_id, pool)
-        ) as cursor:
-            row = await cursor.fetchone()
-        if row is None:
-            return False
-        await db.execute("DELETE FROM proxies WHERE id = ?", (proxy_id,))
+        cursor = await db.execute(
+            "DELETE FROM proxies WHERE id = ? AND pool = ?", (proxy_id, pool)
+        )
         await db.commit()
-        return True
+        return cursor.rowcount > 0
 
     async def delete_proxy(self, proxy_id: str) -> bool:
         db = await self._get_db()
-        async with db.execute(
-            "SELECT id FROM proxies WHERE id = ?", (proxy_id,)
-        ) as cursor:
-            row = await cursor.fetchone()
-        if row is None:
-            return False
-        await db.execute("DELETE FROM proxies WHERE id = ?", (proxy_id,))
+        cursor = await db.execute("DELETE FROM proxies WHERE id = ?", (proxy_id,))
         await db.commit()
-        return True
+        return cursor.rowcount > 0
 
     async def find_proxy_pool(self, proxy_id: str) -> ProxyPool | None:
         db = await self._get_db()
@@ -171,9 +248,11 @@ class SQLiteStore:
         proxy = deserialize_proxy(row["payload"]).model_copy(update={"status": to_pool})
         await db.execute(
             "UPDATE proxies SET pool = ?, score = ?, scheme = ?, anonymity = ?, "
-            "source = ?, country = ?, payload = ? WHERE id = ?",
+            "source = ?, country = ?, payload = ?, last_checked_at = ?, "
+            "cooldown_until = ?, latency_ms = ? WHERE id = ?",
             (to_pool, proxy.score, proxy.scheme, proxy.anonymity, proxy.source,
-             proxy.country, serialize_proxy(proxy), proxy_id),
+             proxy.country, serialize_proxy(proxy), proxy.last_checked_at,
+             proxy.cooldown_until, proxy.latency_ms, proxy_id),
         )
         await db.commit()
         return proxy
@@ -201,24 +280,136 @@ class SQLiteStore:
             return []
         db = await self._get_db()
         async with db.execute(
-            "SELECT payload FROM proxies WHERE pool = ? ORDER BY score DESC LIMIT ? OFFSET ?",
+            "SELECT payload FROM proxies WHERE pool = ? "
+            "ORDER BY score DESC, id LIMIT ? OFFSET ?",
             (pool, limit, max(offset, 0)),
         ) as cursor:
             rows = await cursor.fetchall()
         return [deserialize_proxy(row["payload"]) for row in rows]
 
     async def get_best_proxy(self, filters: ProxyFilters | None = None) -> ProxyEndpoint | None:
+        """Pick one of the top-scored proxies, preferring ``elite`` over ``checked``.
+
+        Proxies sharing the highest score are chosen at random so that callers
+        do not all receive (and exhaust) the very same endpoint.
+        """
         active_filters = filters or ProxyFilters()
         for pool in SELECTION_POOLS:
             candidates, _ = await self.list_filtered_proxies(
                 pool=pool,
                 filters=active_filters,
-                limit=1,
+                limit=BEST_PROXY_CANDIDATES,
                 offset=0,
             )
             if candidates:
-                return candidates[0]
+                top_score = candidates[0].score
+                top = [proxy for proxy in candidates if proxy.score == top_score]
+                return random.choice(top)
         return None
+
+    async def list_selectable_proxies(
+        self,
+        filters: ProxyFilters | None = None,
+        limit: int = 50,
+    ) -> list[ProxyEndpoint]:
+        """Return validated (elite, then checked) proxies matching the filters."""
+        active_filters = filters or ProxyFilters()
+        selected: list[ProxyEndpoint] = []
+        for pool in SELECTION_POOLS:
+            if len(selected) >= limit:
+                break
+            candidates, _ = await self.list_filtered_proxies(
+                pool=pool,
+                filters=active_filters,
+                limit=limit - len(selected),
+                offset=0,
+            )
+            selected.extend(candidates)
+        return selected
+
+    async def list_raw_for_validation(self, limit: int = 100) -> list[ProxyEndpoint]:
+        """Raw proxies to validate next: never-checked first, in random order.
+
+        Random order keeps one huge source (or low IP ranges) from starving the
+        others when the backlog is larger than a batch.
+        """
+        if limit <= 0:
+            return []
+        db = await self._get_db()
+        async with db.execute(
+            "SELECT payload FROM proxies WHERE pool = 'raw' "
+            "ORDER BY (last_checked_at IS NOT NULL), last_checked_at, RANDOM() LIMIT ?",
+            (limit,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [deserialize_proxy(row["payload"]) for row in rows]
+
+    async def list_stale_validated(
+        self,
+        checked_before: str,
+        limit: int = 100,
+    ) -> list[ProxyEndpoint]:
+        """Validated proxies whose last check is older than ``checked_before``."""
+        if limit <= 0:
+            return []
+        db = await self._get_db()
+        async with db.execute(
+            "SELECT payload FROM proxies WHERE pool IN ('checked', 'elite') "
+            "AND (last_checked_at IS NULL OR last_checked_at < ?) "
+            "ORDER BY last_checked_at LIMIT ?",
+            (checked_before, limit),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [deserialize_proxy(row["payload"]) for row in rows]
+
+    async def release_expired_cooldown(
+        self, now_iso: str, limit: int = 1000
+    ) -> list[ProxyEndpoint]:
+        """Move cooldown proxies whose timer elapsed back to ``raw``."""
+        db = await self._get_db()
+        async with db.execute(
+            "SELECT payload FROM proxies WHERE pool = 'cooldown' "
+            "AND (cooldown_until IS NULL OR cooldown_until <= ?) "
+            "ORDER BY cooldown_until LIMIT ?",
+            (now_iso, max(limit, 0)),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        released = [
+            deserialize_proxy(row["payload"]).model_copy(
+                update={"cooldown_until": None, "status": "raw"}
+            )
+            for row in rows
+        ]
+        if released:
+            await db.executemany(
+                "UPDATE proxies SET pool = 'raw', cooldown_until = NULL, payload = ? "
+                "WHERE id = ?",
+                [(serialize_proxy(proxy), proxy.id) for proxy in released],
+            )
+            await db.commit()
+        return released
+
+    async def purge_dead(self, checked_before: str) -> int:
+        """Delete dead proxies last checked before ``checked_before``."""
+        db = await self._get_db()
+        cursor = await db.execute(
+            "DELETE FROM proxies WHERE pool = 'dead' "
+            "AND (last_checked_at IS NULL OR last_checked_at < ?)",
+            (checked_before,),
+        )
+        await db.commit()
+        return max(cursor.rowcount, 0)
+
+    async def purge_expired_kv(self) -> int:
+        from time import time
+
+        db = await self._get_db()
+        cursor = await db.execute(
+            "DELETE FROM kv_store WHERE expires_at IS NOT NULL AND expires_at < ?",
+            (time(),),
+        )
+        await db.commit()
+        return max(cursor.rowcount, 0)
 
     async def list_filtered_proxies(
         self,
@@ -259,6 +450,15 @@ class SQLiteStore:
             where_clauses.append("score >= ?")
             params.append(active_filters.min_score)
 
+        if active_filters.query and active_filters.query.strip():
+            # The id embeds scheme, host and port, so one LIKE covers both.
+            needle = active_filters.query.strip().casefold()
+            escaped = (
+                needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            )
+            where_clauses.append("id LIKE ? ESCAPE '\\'")
+            params.append(f"%{escaped}%")
+
         where_sql = " AND ".join(where_clauses) if where_clauses else "1"
 
         # Count total
@@ -279,16 +479,6 @@ class SQLiteStore:
 
         proxies = [deserialize_proxy(row["payload"]) for row in rows]
 
-        # Apply host/ID substring filter after SQL filters
-        if active_filters.query and active_filters.query.strip():
-            query = active_filters.query.strip().casefold()
-            proxies = [
-                p for p in proxies
-                if query in p.host.casefold() or query in p.id.casefold()
-            ]
-            # Re-count after text filter for accuracy
-            if len(proxies) < (limit if offset == 0 else limit + offset):
-                total = len(proxies) + offset
 
         return proxies, total
 
@@ -303,6 +493,71 @@ class SQLiteStore:
                 if pool in counts:
                     counts[pool] = row["cnt"]
         return counts
+
+    async def aggregate_quality(self) -> tuple[float | None, int, int]:
+        """Return (average latency, total successes, total attempts) over all proxies."""
+        db = await self._get_db()
+        async with db.execute(
+            """
+            SELECT AVG(latency_ms),
+                   COALESCE(SUM(json_extract(payload, '$.success_count')), 0),
+                   COALESCE(SUM(json_extract(payload, '$.success_count')
+                                + json_extract(payload, '$.fail_count')), 0)
+            FROM proxies
+            """
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None, 0, 0
+        average = float(row[0]) if row[0] is not None else None
+        return average, int(row[1]), int(row[2])
+
+    async def count_by_source(self) -> dict[str, tuple[int, int]]:
+        """Return ``{source: (total, validated)}``."""
+        db = await self._get_db()
+        counts: dict[str, tuple[int, int]] = {}
+        async with db.execute(
+            "SELECT source, COUNT(*), "
+            "SUM(CASE WHEN pool IN ('checked', 'elite') THEN 1 ELSE 0 END) "
+            "FROM proxies GROUP BY source"
+        ) as cursor:
+            async for row in cursor:
+                counts[str(row[0])] = (int(row[1]), int(row[2] or 0))
+        return counts
+
+    async def geo_breakdown(
+        self, field: str
+    ) -> list[tuple[str, int, int, float | None]]:
+        """Group proxies by ``country`` or ``asn``: (value, total, elite, avg latency)."""
+        if field not in {"country", "asn"}:
+            raise ValueError(f"unsupported geo field: {field}")
+        expr = "country" if field == "country" else "json_extract(payload, '$.asn')"
+        db = await self._get_db()
+        async with db.execute(
+            f"SELECT {expr} AS value, COUNT(*), "
+            "SUM(CASE WHEN pool = 'elite' THEN 1 ELSE 0 END), AVG(latency_ms) "
+            f"FROM proxies WHERE {expr} IS NOT NULL AND {expr} != '' "
+            "GROUP BY value ORDER BY COUNT(*) DESC, value LIMIT 500"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [
+            (
+                str(row[0]),
+                int(row[1]),
+                int(row[2] or 0),
+                float(row[3]) if row[3] is not None else None,
+            )
+            for row in rows
+        ]
+
+    async def count_geo_tagged(self) -> int:
+        db = await self._get_db()
+        async with db.execute(
+            "SELECT COUNT(*) FROM proxies WHERE (country IS NOT NULL AND country != '') "
+            "OR json_extract(payload, '$.asn') IS NOT NULL"
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row[0]) if row is not None else 0
 
     async def list_all_proxies(self) -> list[ProxyEndpoint]:
         db = await self._get_db()
@@ -401,8 +656,10 @@ class SQLiteStore:
         db = await self._get_db()
         await db.execute(
             """
-            INSERT INTO proxies (id, pool, score, scheme, anonymity, source, country, payload)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO proxies
+                (id, pool, score, scheme, anonymity, source, country, payload,
+                 last_checked_at, cooldown_until, latency_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 pool = excluded.pool,
                 score = excluded.score,
@@ -410,7 +667,10 @@ class SQLiteStore:
                 anonymity = excluded.anonymity,
                 source = excluded.source,
                 country = excluded.country,
-                payload = excluded.payload
+                payload = excluded.payload,
+                last_checked_at = excluded.last_checked_at,
+                cooldown_until = excluded.cooldown_until,
+                latency_ms = excluded.latency_ms
             """,
             (
                 proxy.id,
@@ -421,6 +681,9 @@ class SQLiteStore:
                 proxy.source,
                 proxy.country,
                 serialize_proxy(proxy),
+                proxy.last_checked_at,
+                proxy.cooldown_until,
+                proxy.latency_ms,
             ),
         )
         await db.commit()

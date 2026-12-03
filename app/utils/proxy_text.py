@@ -5,7 +5,8 @@ import binascii
 import json
 import re
 from dataclasses import dataclass
-from typing import Literal
+from ipaddress import ip_address
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import yaml
@@ -14,22 +15,42 @@ from app.models.proxy import ProxyEndpoint
 from app.models.url_import import ProxyListFileType, SubscriptionDetectedFormat
 from app.utils.proxy_url import ProxyUrlParseError, parse_proxy_url
 
+_IPV4 = r"(?:\d{1,3}\.){3}\d{1,3}"
+_HOSTNAME = r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}"
 _FULL_PROXY_RE = re.compile(
     r"(?P<proxy>"
-    r"(?P<scheme>https?|socks4|socks5)://"
+    r"(?P<scheme>https?|socks4a?|socks5h?)://"
     r"(?:(?P<username>[^:@/\s]+)(?::(?P<password>[^@/\s]*))?@)?"
-    r"(?P<host>\[[0-9A-Fa-f:.]+\]|(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+)"
+    rf"(?P<host>\[[0-9A-Fa-f:.]+\]|{_IPV4}|[A-Za-z0-9.-]+)"
     r":(?P<port>\d{1,5})"
     r")",
     re.IGNORECASE,
 )
-_BARE_PROXY_RE = re.compile(
-    r"(?P<proxy>"
-    r"(?:(?P<username>[^:@/\s]+)(?::(?P<password>[^@/\s]*))?@)?"
-    r"(?P<host>\[[0-9A-Fa-f:.]+\]|(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+)"
-    r":(?P<port>\d{1,5})"
-    r")",
-    re.IGNORECASE,
+# user:pass@1.2.3.4:8080
+_CRED_AT_HOST_RE = re.compile(
+    r"(?<![^\s,;|])(?P<username>[^:@/\s]+):(?P<password>[^@/\s]*)@"
+    rf"(?P<host>\[[0-9A-Fa-f:.]+\]|{_IPV4}|{_HOSTNAME}):(?P<port>\d{{1,5}})(?!\d)"
+)
+# 1.2.3.4:8080:user:pass (common export format of paid proxy vendors)
+_HOST_PORT_CRED_RE = re.compile(
+    rf"^(?P<host>{_IPV4}):(?P<port>\d{{1,5}}):(?P<username>[^:\s]+):(?P<password>[^:\s]+)$"
+)
+# 1.2.3.4:8080 / "1.2.3.4 8080" / "1.2.3.4,8080" / <td>1.2.3.4</td><td>8080</td>
+_IPV4_PORT_RE = re.compile(
+    rf"(?<![\d.])(?P<host>{_IPV4})"
+    r"(?:\s*</td>\s*<td[^>]*>\s*|\s*[:,;|]\s*|[ \t]+)"
+    r"(?P<port>\d{1,5})(?!\d)"
+)
+_IPV6_PORT_RE = re.compile(r"(?P<host>\[[0-9A-Fa-f:.]+\]):(?P<port>\d{1,5})(?!\d)")
+# example.com:8080 - only accepted when it is the whole token, to avoid turning
+# prose such as "Updated: 12:30" into a proxy.
+_HOSTNAME_PORT_RE = re.compile(rf"^(?P<host>{_HOSTNAME}):(?P<port>\d{{1,5}})$")
+_SCHEME_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])(https?|socks4a?|socks5h?)(?![A-Za-z0-9])", re.I)
+_SCHEME_ALIASES = {"socks4a": "socks4", "socks5h": "socks5"}
+_JSON_HOST_KEYS = ("ip", "host", "addr", "address", "server")
+_JSON_SCHEME_KEYS = ("protocol", "type", "scheme", "protocols")
+_ADAPTER_URI_RE = re.compile(
+    r"^(vmess|vless|trojan|ssr?|hysteria2?|hy2|tuic|wireguard|snell)://", re.IGNORECASE
 )
 _BASE64_CHARS_RE = re.compile(r"^[A-Za-z0-9+/=\s_-]+$")
 _DIRECT_SCHEMES = {"http", "https", "socks4", "socks5"}
@@ -130,26 +151,40 @@ def extract_proxies_from_text(
     file_type: ProxyListFileType,
     source: str,
 ) -> ProxyTextParseResult:
+    """Extract direct proxies from a plain-text / JSON / HTML proxy list.
+
+    ``fetched_count`` is the number of lines that looked like proxy entries and
+    ``invalid_count`` the number of non-empty, non-comment lines that could not
+    be turned into a usable public proxy.
+    """
+    default_scheme = _default_scheme(file_type)
     proxies: list[ProxyEndpoint] = []
     fetched_count = 0
     invalid_count = 0
-    default_scheme = _default_scheme(file_type)
 
-    for raw_line in content.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith(("#", ";", "//")):
-            continue
+    json_candidates = _extract_json_document_candidates(content, default_scheme)
+    if json_candidates is not None:
+        candidates_per_line: list[str | None] = list(json_candidates)
+    else:
+        candidates_per_line = [
+            _extract_candidate(line, default_scheme=default_scheme)
+            for line in _iter_payload_lines(content)
+        ]
 
-        candidate = _extract_candidate(line, default_scheme=default_scheme)
+    seen: set[str] = set()
+    for candidate in candidates_per_line:
         if candidate is None:
             invalid_count += 1
             continue
-
         fetched_count += 1
-        try:
-            proxies.append(parse_proxy_url(candidate, source=source))
-        except ProxyUrlParseError:
+        proxy = _build_public_proxy(candidate, source=source)
+        if proxy is None:
             invalid_count += 1
+            continue
+        if proxy.id in seen:
+            continue
+        seen.add(proxy.id)
+        proxies.append(proxy)
 
     return ProxyTextParseResult(
         proxies=proxies,
@@ -198,7 +233,7 @@ def parse_subscription_content(
             default_scheme="http",
         )
 
-    if file_type in {"http", "socks5", "all"}:
+    if file_type in {"http", "https", "socks4", "socks5", "all"}:
         default_scheme = _default_scheme(file_type)
         return _parse_uri_subscription_text(
             content,
@@ -215,22 +250,175 @@ def parse_subscription_content(
     )
 
 
+def _iter_payload_lines(content: str) -> list[str]:
+    lines: list[str] = []
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";", "//")):
+            continue
+        lines.append(line)
+    return lines
+
+
 def _extract_candidate(line: str, *, default_scheme: str | None) -> str | None:
+    """Return a ``scheme://[user:pass@]host:port`` URL found in ``line``."""
     full_match = _FULL_PROXY_RE.search(line)
     if full_match is not None:
-        return full_match.group("proxy")
+        scheme = full_match.group("scheme").lower()
+        scheme = _SCHEME_ALIASES.get(scheme, scheme)
+        return f"{scheme}://{full_match.group('proxy').split('://', 1)[1]}"
 
-    bare_match = _BARE_PROXY_RE.search(line)
-    if bare_match is None or default_scheme is None:
+    if line.startswith("{") and line.endswith("}"):
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            return _candidate_from_json_object(payload, default_scheme)
+
+    scheme = _line_scheme_hint(line) or default_scheme
+    if scheme is None:
         return None
-    return f"{default_scheme}://{bare_match.group('proxy')}"
+
+    cred_at = _CRED_AT_HOST_RE.search(line)
+    if cred_at is not None:
+        return (
+            f"{scheme}://{cred_at.group('username')}:{cred_at.group('password')}"
+            f"@{cred_at.group('host')}:{cred_at.group('port')}"
+        )
+
+    host_port_cred = _HOST_PORT_CRED_RE.match(line)
+    if host_port_cred is not None:
+        return (
+            f"{scheme}://{host_port_cred.group('username')}:"
+            f"{host_port_cred.group('password')}"
+            f"@{host_port_cred.group('host')}:{host_port_cred.group('port')}"
+        )
+
+    for pattern in (_IPV4_PORT_RE, _IPV6_PORT_RE):
+        match = pattern.search(line)
+        if match is not None:
+            return f"{scheme}://{match.group('host')}:{match.group('port')}"
+
+    for token in re.split(r"[\s,;|]+", line):
+        match = _HOSTNAME_PORT_RE.match(token)
+        if match is not None:
+            return f"{scheme}://{match.group('host')}:{match.group('port')}"
+    return None
+
+
+def _line_scheme_hint(line: str) -> str | None:
+    """Detect a protocol word next to a bare endpoint, e.g. ``socks5 1.2.3.4:1080``."""
+    without_endpoint = _IPV4_PORT_RE.sub(" ", line)
+    match = _SCHEME_TOKEN_RE.search(without_endpoint)
+    if match is None:
+        return None
+    scheme = match.group(1).lower()
+    return _SCHEME_ALIASES.get(scheme, scheme)
+
+
+def _extract_json_document_candidates(
+    content: str,
+    default_scheme: str | None,
+) -> list[str | None] | None:
+    """Handle API-style sources that return one JSON document (e.g. geonode)."""
+    stripped = content.lstrip()
+    if not stripped.startswith(("{", "[")):
+        return None
+    try:
+        payload = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+
+    objects: list[dict[str, Any]] = []
+    _collect_json_proxy_objects(payload, objects, depth=0)
+    if not objects:
+        return None
+    return [_candidate_from_json_object(item, default_scheme) for item in objects]
+
+
+def _collect_json_proxy_objects(node: Any, found: list[dict[str, Any]], depth: int) -> None:
+    if depth > 4:
+        return
+    if isinstance(node, dict):
+        if "port" in node and any(key in node for key in _JSON_HOST_KEYS):
+            found.append(node)
+            return
+        for value in node.values():
+            if isinstance(value, dict | list):
+                _collect_json_proxy_objects(value, found, depth + 1)
+    elif isinstance(node, list):
+        for item in node:
+            if isinstance(item, dict | list):
+                _collect_json_proxy_objects(item, found, depth + 1)
+
+
+def _candidate_from_json_object(
+    payload: dict[str, Any],
+    default_scheme: str | None,
+) -> str | None:
+    host = next((payload[key] for key in _JSON_HOST_KEYS if payload.get(key)), None)
+    port = payload.get("port")
+    if host is None or port is None:
+        return None
+
+    scheme: str | None = None
+    for key in _JSON_SCHEME_KEYS:
+        value = payload.get(key)
+        if isinstance(value, list) and value:
+            value = value[0]
+        if isinstance(value, str):
+            normalized = _SCHEME_ALIASES.get(value.strip().lower(), value.strip().lower())
+            if normalized in _DIRECT_SCHEMES:
+                scheme = normalized
+                break
+    scheme = scheme or default_scheme
+    if scheme is None:
+        return None
+
+    host_text = str(host).strip()
+    if ":" in host_text and not host_text.startswith("["):
+        host_text = f"[{host_text}]"
+    return f"{scheme}://{host_text}:{str(port).strip()}"
+
+
+def _build_public_proxy(candidate: str, *, source: str) -> ProxyEndpoint | None:
+    """Parse a candidate URL and drop endpoints that can never be public proxies."""
+    try:
+        proxy = parse_proxy_url(candidate, source=source)
+    except ProxyUrlParseError:
+        return None
+    if not _is_public_host(proxy.host):
+        return None
+    return proxy
+
+
+def _is_public_host(host: str) -> bool:
+    try:
+        address = ip_address(host.strip("[]"))
+    except ValueError:
+        # Not an IP literal. A dotted-quad lookalike such as 999.1.1.1 is junk.
+        return not re.fullmatch(r"[\d.]+", host) and host.casefold() != "localhost"
+    return not (
+        address.is_private
+        and not _is_documentation_address(str(address))
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_unspecified
+        or str(address).startswith("0.")
+    )
+
+
+def _is_documentation_address(address: str) -> bool:
+    # TEST-NET ranges are flagged private by ipaddress but are harmless and are
+    # what examples/tests use; real lists do not contain them.
+    return address.startswith(("192.0.2.", "198.51.100.", "203.0.113."))
 
 
 def _default_scheme(file_type: ProxyListFileType) -> str | None:
-    if file_type == "http":
-        return "http"
-    if file_type == "socks5":
-        return "socks5"
+    if file_type in {"http", "https", "socks4", "socks5"}:
+        return file_type
     return "http"
 
 
@@ -252,6 +440,9 @@ def _parse_clash_or_text(
 
 
 def _try_parse_clash(content: str, *, source: str) -> SubscriptionParseResult | None:
+    # YAML-parsing a multi-megabyte ip:port list is slow and pointless.
+    if "proxies:" not in content:
+        return None
     try:
         payload = yaml.safe_load(content)
     except yaml.YAMLError:
@@ -355,11 +546,14 @@ def _parse_subscription_line(
     source: str,
     default_scheme: str | None,
 ) -> ParsedSubscriptionEntry | None:
-    candidate = _extract_candidate(line, default_scheme=default_scheme)
+    candidate = (
+        None
+        if _ADAPTER_URI_RE.match(line)
+        else _extract_candidate(line, default_scheme=default_scheme)
+    )
     if candidate is not None:
-        try:
-            proxy = parse_proxy_url(candidate, source=source)
-        except ProxyUrlParseError:
+        proxy = _build_public_proxy(candidate, source=source)
+        if proxy is None:
             return None
         return ParsedSubscriptionEntry(
             protocol=proxy.scheme,
