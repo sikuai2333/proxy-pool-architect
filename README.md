@@ -437,7 +437,7 @@ docs/se/                  需求 / 规格 / 计划 / 任务记录
 | --- | --- | --- |
 | `PROVIDER_STATIC_ENABLED` / `PROVIDER_STATIC_PROXIES` | `true` / `[]` | 静态代理来源 |
 | `PROVIDER_URL_LISTS_ENABLED` / `PROVIDER_URL_LIST_URLS` | `false` / `[]` | URL 列表来源 |
-| `PROVIDER_SOURCE_CATALOG_ENABLED` | `false`（镜像内 `true`） | 启用内置公开来源目录（支持 `url_list` 纯列表与 `clash` 订阅，自动跳过需适配器核心的节点） |
+| `PROVIDER_SOURCE_CATALOG_ENABLED` | `false`（镜像内 `true`） | 启用内置公开来源目录（聚焦脚本直连使用的 HTTP/HTTPS/SOCKS 代理列表） |
 | `PROVIDER_SOURCE_CATALOG_FILE` | `config/github_proxy_sources.yaml` | 来源目录文件 |
 | `PROVIDER_CONFIG_FILE` | `config/providers.yaml` | 可选 YAML Provider 配置（git 忽略） |
 | `GITHUB_MIRRORS` | `[]` | GitHub 加速镜像前缀 |

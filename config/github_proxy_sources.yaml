@@ -4,9 +4,8 @@
 # 时每个条目作为一个独立来源采集（Docker 镜像默认开启）。
 #
 # type:
-#   url_list（默认）：纯文本 / JSON / HTML 代理列表，通过 file_type 指定裸 ip:port 的协议。
-#   clash：Clash/Mihomo YAML 或 V2Ray base64 订阅；只会导入 http/https/socks4/socks5
-#          节点，VMess/VLESS/Trojan/SS/Hysteria 等需要适配器核心的节点自动跳过。
+#   url_list（默认）：纯文本 / JSON 代理列表，聚焦脚本可直接调用 HTTP/HTTPS/SOCKS 代理。
+#   clash：可选兼容 Clash/V2Ray 订阅；默认目录不收录以节点订阅为主的聚合源。
 #
 # file_type 决定“裸 ip:port”按什么协议入库（行内自带 socks5:// 之类前缀的以前缀为准）：
 #   http / https / socks4 / socks5 / all（all = 没有前缀的一律当 http）
@@ -110,12 +109,24 @@ sources:
     url: https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt
     notes: 裸 ip:port，每小时更新；历史验证成功率高但总量小
 
-  # ── Thordata/awesome-free-proxy-list（Clash 订阅） ──
-  - name: thordata-clash
-    type: clash
+  # ── Thordata/awesome-free-proxy-list ──
+  - name: thordata-http
     repo: https://github.com/Thordata/awesome-free-proxy-list
-    url: https://thordata.github.io/awesome-free-proxy-list/data/clash/all.yaml
-    notes: 每日全量 + 每 6 小时复验；Clash YAML 全部为 http/socks4/socks5 直连节点（约 366 个）
+    file_type: http
+    url: https://raw.githubusercontent.com/Thordata/awesome-free-proxy-list/main/proxies/http.txt
+    notes: 裸 ip:port，每日全量 + 每 6 小时复验（约 200 个）；可直接用于脚本
+
+  - name: thordata-socks4
+    repo: https://github.com/Thordata/awesome-free-proxy-list
+    file_type: socks4
+    url: https://raw.githubusercontent.com/Thordata/awesome-free-proxy-list/main/proxies/socks4.txt
+    notes: 裸 ip:port，每日全量 + 每 6 小时复验（约 97 个）
+
+  - name: thordata-socks5
+    repo: https://github.com/Thordata/awesome-free-proxy-list
+    file_type: socks5
+    url: https://raw.githubusercontent.com/Thordata/awesome-free-proxy-list/main/proxies/socks5.txt
+    notes: 裸 ip:port，每日全量 + 每 6 小时复验（约 93 个）
 
   # ── stormsia/proxy-list ──
   - name: stormsia-working
@@ -164,26 +175,18 @@ sources:
     url: https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/socks5.txt
     notes: 裸 ip:port，约每 3 小时更新（当前约 20 个）
 
-  # ── peasoft/NoMoreWalls（Clash 订阅） ──
-  - name: nomorewalls-clash
-    type: clash
-    repo: https://github.com/peasoft/NoMoreWalls
-    url: https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.meta.yml
-    notes: 每 4–6 小时自动更新；仅其中的 http 直连节点可被本系统验证（约 25 个），其余节点类型自动跳过
-
-  # ── ermaozi/get_subscribe（Clash 订阅） ──
-  - name: ermaozi-clash
-    type: clash
-    repo: https://github.com/ermaozi/get_subscribe
-    url: https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml
-    notes: 每日两次自动更新；仅其中的 http 直连节点可被本系统验证（约 30 个），其余节点类型自动跳过
-
   # ── 非 GitHub 来源 ──
   - name: proxyscrape-all
     repo: https://proxyscrape.com/free-proxy-list
     file_type: all
     url: https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&proxy_format=protocolipport&format=text
     notes: 每行带协议前缀（http/socks4/socks5 混合），官方 API 实时更新
+
+  - name: proxyscrape-gh-all
+    repo: https://github.com/proxyscrape/free-proxy-list
+    file_type: all
+    url: https://raw.githubusercontent.com/proxyscrape/free-proxy-list/main/proxies/all/data.txt
+    notes: ProxyScrape 官方 GitHub 镜像，每 5 分钟自动刷新，带协议前缀（约 1500 个，与 API 有部分重合）
 
 # ── 2026-12-20 复核说明 ──
 # 一、从原目录移除：
@@ -204,7 +207,8 @@ sources:
 #   gfpcom/free-proxy-list          sources/*.txt 只是上游 URL 清单，不是代理内容，解析成功率为 0
 #   hproxy-com / openproxylist / proxyspace  每次 2–27 万条未筛选大杂烩，噪声与验证开销过高
 #   proxio-io/proxy-list            最后提交 2026-12-06，已超过两周未更新
-#   Ruk1ng001/freeSub               有约 176 个直连节点，但最后提交 2026-12-17 且仓库内未发现自动更新 workflow
+#   Ruk1ng001/freeSub               最后提交 2026-12-17 且仓库内未发现自动更新 workflow
+#   peasoft/NoMoreWalls / ermaozi/get_subscribe 等 Clash 节点订阅：方向聚焦脚本直连代理，不收录节点订阅为主来源
 #   shuaidaoya/FreeNodes            最后更新 2026-08-16，已停更
 #   cysk003/freeSub                 最后更新 2026-07-02，已停更
 #   lza6/free-VPN                   最后更新 2026-02-05，已停更

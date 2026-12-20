@@ -142,7 +142,7 @@ def test_shipped_source_catalog_is_valid_and_wired_in() -> None:
     assert len(sources) >= 20
     assert len({source.url for source in sources}) == len(sources)
     assert {s.file_type for s in sources} <= {"http", "https", "socks4", "socks5", "all"}
-    assert {s.type for s in sources} == {"url_list", "clash"}
+    assert {s.type for s in sources} == {"url_list"}
 
     off = ProviderManager.from_settings(Settings(_env_file=None))  # type: ignore[call-arg]
     on = ProviderManager.from_settings(
@@ -150,11 +150,9 @@ def test_shipped_source_catalog_is_valid_and_wired_in() -> None:
     )
     assert len(on.providers) - len(off.providers) == len(sources)
     custom = {provider.name: provider for provider in on.providers}
-    assert isinstance(custom["thordata-clash"], ClashSubscriptionProvider)
     assert isinstance(custom["thespeedx-http"], UrlListProvider)
-    assert sum(isinstance(p, ClashSubscriptionProvider) for p in on.providers) == sum(
-        s.type == "clash" for s in sources
-    )
+    assert isinstance(custom["thordata-http"], UrlListProvider)
+    assert not any(isinstance(p, ClashSubscriptionProvider) for p in on.providers)
 
 
 def test_source_catalog_supports_clash_subscriptions(tmp_path: Path) -> None:
