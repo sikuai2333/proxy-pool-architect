@@ -1,183 +1,255 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  CheckCircleOutlined,
+  ClockCircleOutlined,
+  DatabaseOutlined,
+  FieldTimeOutlined,
+  FireOutlined,
+  GlobalOutlined,
+  ReloadOutlined,
+  ScheduleOutlined,
+  StopOutlined,
+  SyncOutlined,
+  ThunderboltOutlined
+} from "@ant-design/icons";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Alert,
+  Button,
+  Card,
+  Col,
+  List,
+  Progress,
+  Row,
+  Skeleton,
+  Space,
+  Statistic,
+  Tag
+} from "antd";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 
-import { ErrorState } from "../components/common/ErrorState";
-import { LoadingState } from "../components/common/LoadingState";
-import { MetricCard } from "../components/dashboard/MetricCard";
+import { fetchEvents, fetchStats } from "../api/endpoints";
+import { PageHeader } from "../components/PageHeader";
 import { useI18n, type TranslationKey } from "../i18n";
-import { dashboardApi } from "../lib/api-client";
-import type { OverviewData } from "../types";
+import type { ProxyPool } from "../types";
 
-const OVERVIEW_REFRESH_MS = 5000;
-const OVERVIEW_INITIAL_LOAD_GUARD_MS = 5000;
+const POOL_ORDER: ProxyPool[] = ["elite", "checked", "raw", "cooldown", "dead"];
+
+const POOL_META: Record<ProxyPool, { labelKey: TranslationKey; color: string }> = {
+  elite: { labelKey: "pool.elite", color: "#52c41a" },
+  checked: { labelKey: "pool.checked", color: "#1677ff" },
+  raw: { labelKey: "pool.raw", color: "#8c8c8c" },
+  cooldown: { labelKey: "pool.cooldown", color: "#faad14" },
+  dead: { labelKey: "pool.dead", color: "#ff4d4f" }
+};
+
+interface StatCardProps {
+  title: string;
+  value: string | number;
+  icon: ReactNode;
+  suffix?: string;
+  hint?: string;
+}
+
+function StatCard({ title, value, icon, suffix, hint }: StatCardProps) {
+  return (
+    <Card size="small" styles={{ body: { padding: "16px 18px" } }}>
+      <Statistic title={<Space size={6}>{icon}{title}</Space>} value={value} suffix={suffix} />
+      {hint ? <div className="app-stat-hint">{hint}</div> : null}
+    </Card>
+  );
+}
 
 export function OverviewPage() {
-  const { t, language, formatDateTime, formatLatency, formatNumber, formatPercent } = useI18n();
-  const [data, setData] = useState<OverviewData | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
-  const hasDataRef = useRef(false);
-  const inFlightRef = useRef(false);
+  const { t, formatNumber, formatDateTime, formatPercent, formatLatency } = useI18n();
+  const statsQuery = useQuery({ queryKey: ["stats"], queryFn: fetchStats, refetchInterval: 30000 });
+  const eventsQuery = useQuery({
+    queryKey: ["events", "overview"],
+    queryFn: () => fetchEvents(6, 0),
+    refetchInterval: 30000
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    let initialSettled = false;
-    const initialLoadGuard = globalThis.setTimeout(() => {
-      if (!cancelled && !initialSettled) {
-        setError(t("overview.loadError"));
-        setLoading(false);
-      }
-    }, OVERVIEW_INITIAL_LOAD_GUARD_MS);
-
-    async function load(initial = false) {
-      if (inFlightRef.current) {
-        return;
-      }
-
-      inFlightRef.current = true;
-      if (initial) {
-        setLoading(true);
-        setError(null);
-      }
-      try {
-        const overview = await dashboardApi.getOverview();
-        if (!cancelled) {
-          setData(overview);
-          setError(null);
-          setRefreshError(null);
-          setLastUpdatedAt(new Date().toISOString());
-          hasDataRef.current = true;
-        }
-      } catch (err) {
-        if (!cancelled) {
-          const message = err instanceof Error ? err.message : t("overview.loadError");
-          if (hasDataRef.current) {
-            setRefreshError(message);
-          } else {
-            setError(message);
-          }
-        }
-      } finally {
-        if (!cancelled) {
-          if (initial) {
-            initialSettled = true;
-            globalThis.clearTimeout(initialLoadGuard);
-            setLoading(false);
-          }
-        }
-        inFlightRef.current = false;
-      }
-    }
-
-    void load(true);
-    const timer = globalThis.setInterval(() => {
-      void load(false);
-    }, OVERVIEW_REFRESH_MS);
-
-    return () => {
-      cancelled = true;
-      globalThis.clearTimeout(initialLoadGuard);
-      globalThis.clearInterval(timer);
-    };
-  }, [language]);
-
-  if (loading) {
-    return <LoadingState label={t("overview.loading")} />;
+  if (statsQuery.isLoading) {
+    return (
+      <div className="app-section-stack">
+        <PageHeader title={t("overview.title")} description={t("overview.description")} />
+        <Card>
+          <Skeleton active paragraph={{ rows: 6 }} />
+        </Card>
+      </div>
+    );
   }
 
-  if (error) {
-    return <ErrorState message={error} />;
+  if (statsQuery.isError || !statsQuery.data) {
+    return (
+      <div className="app-section-stack">
+        <PageHeader title={t("overview.title")} description={t("overview.description")} />
+        <Alert
+          type="error"
+          showIcon
+          message={t("overview.loadError")}
+          action={<Button size="small" onClick={() => void statsQuery.refetch()}>{t("common.retry")}</Button>}
+        />
+      </div>
+    );
   }
 
-  if (!data) {
-    return <ErrorState title={t("overview.noDataTitle")} message={t("overview.noDataMessage")} />;
-  }
-
-  const { stats, health } = data;
+  const stats = statsQuery.data;
+  const total = Math.max(stats.total, 1);
+  const schedulerRunning = stats.scheduler_status === "running";
+  const dbOk = stats.db_status === "ok";
 
   return (
-    <div className="overview-page">
-      <section className="panel panel-note">
-        <h2>{t("overview.liveUpdates")}</h2>
-        <p>
-          {t("overview.autoRefresh", {
-            seconds: formatNumber(OVERVIEW_REFRESH_MS / 1000),
-            updatedAt: formatDateTime(lastUpdatedAt)
-          })}
-        </p>
-        {refreshError ? <p className="inline-status inline-status-warning">{refreshError}</p> : null}
-      </section>
+    <div className="app-section-stack">
+      <PageHeader
+        title={t("overview.title")}
+        description={t("overview.description")}
+        extra={
+          <Button
+            icon={<ReloadOutlined />}
+            loading={statsQuery.isFetching}
+            onClick={() => void statsQuery.refetch()}
+          >
+            {t("common.refresh")}
+          </Button>
+        }
+      />
 
-      <section className="metric-section" aria-label={t("overview.poolCounts")}>
-        <MetricCard label={t("overview.rawProxies")} value={formatNumber(stats.raw)} detail={t("overview.rawDetail")} />
-        <MetricCard
-          label={t("overview.checkedProxies")}
-          value={formatNumber(stats.checked)}
-          detail={t("overview.checkedDetail")}
-          tone="good"
-        />
-        <MetricCard
-          label={t("overview.eliteProxies")}
-          value={formatNumber(stats.elite)}
-          detail={t("overview.eliteDetail")}
-          tone="good"
-        />
-        <MetricCard
-          label={t("overview.deadProxies")}
-          value={formatNumber(stats.dead)}
-          detail={t("overview.cooldownDetail", { count: formatNumber(stats.cooldown) })}
-          tone="danger"
-        />
-      </section>
+      <Row gutter={[12, 12]}>
+        <Col xs={12} sm={8} lg={4}>
+          <StatCard title={t("overview.total")} value={formatNumber(stats.total)} icon={<GlobalOutlined />} />
+        </Col>
+        <Col xs={12} sm={8} lg={4}>
+          <StatCard title={t("overview.elite")} value={formatNumber(stats.elite)} icon={<ThunderboltOutlined />} />
+        </Col>
+        <Col xs={12} sm={8} lg={4}>
+          <StatCard title={t("overview.checked")} value={formatNumber(stats.checked)} icon={<CheckCircleOutlined />} />
+        </Col>
+        <Col xs={12} sm={8} lg={4}>
+          <StatCard title={t("overview.raw")} value={formatNumber(stats.raw)} icon={<SyncOutlined />} />
+        </Col>
+        <Col xs={12} sm={8} lg={4}>
+          <StatCard title={t("overview.cooldown")} value={formatNumber(stats.cooldown)} icon={<ClockCircleOutlined />} />
+        </Col>
+        <Col xs={12} sm={8} lg={4}>
+          <StatCard title={t("overview.dead")} value={formatNumber(stats.dead)} icon={<StopOutlined />} />
+        </Col>
+      </Row>
 
-      <section className="overview-grid" aria-label={t("overview.operationalSummary")}>
-        <div className="panel">
-          <h2>{t("overview.performance")}</h2>
-          <div className="summary-list">
-            <div>
-              <span>{t("overview.averageLatency")}</span>
-              <strong>{formatLatency(stats.avg_latency_ms)}</strong>
-            </div>
-            <div>
-              <span>{t("overview.successRate")}</span>
-              <strong>{formatPercent(stats.success_rate)}</strong>
-            </div>
-            <div>
-              <span>{t("overview.lastFetch")}</span>
-              <strong>{formatDateTime(stats.last_fetch_at)}</strong>
-            </div>
-            <div>
-              <span>{t("overview.lastValidation")}</span>
-              <strong>{formatDateTime(stats.last_validate_at)}</strong>
-            </div>
-          </div>
-        </div>
+      <Row gutter={[12, 12]}>
+        <Col xs={12} lg={6}>
+          <StatCard
+            title={t("overview.avgLatency")}
+            value={stats.average_latency_ms === null ? "—" : formatNumber(Math.round(stats.average_latency_ms))}
+            suffix={stats.average_latency_ms === null ? undefined : "ms"}
+            icon={<FieldTimeOutlined />}
+          />
+        </Col>
+        <Col xs={12} lg={6}>
+          <StatCard
+            title={t("overview.successRate")}
+            value={stats.success_rate === null ? "—" : formatPercent(stats.success_rate)}
+            icon={<FireOutlined />}
+          />
+        </Col>
+        <Col xs={12} lg={6}>
+          <StatCard
+            title={t("overview.scheduler")}
+            value={schedulerRunning ? t("overview.running") : t("overview.stopped")}
+            icon={<ScheduleOutlined />}
+            hint={schedulerRunning ? t("overview.schedulerOn") : t("overview.schedulerOff")}
+          />
+        </Col>
+        <Col xs={12} lg={6}>
+          <StatCard
+            title={t("overview.database")}
+            value={dbOk ? t("overview.healthy") : t("overview.unhealthy")}
+            icon={<DatabaseOutlined />}
+            hint={t("overview.lastFetch") + ": " + formatDateTime(stats.last_fetch_at)}
+          />
+        </Col>
+      </Row>
 
-        <div className="panel">
-          <h2>{t("overview.systemHealth")}</h2>
-          <div className="health-list">
-            <div>
-              <span>{t("overview.api")}</span>
-              <strong className={`status-text status-${health.status}`}>
-                {t(`status.${health.status}` as TranslationKey)}
-              </strong>
-            </div>
-            <div>
-              <span>{t("overview.database")}</span>
-              <strong className={`status-text status-${stats.db_status}`}>
-                {t(`status.${stats.db_status}` as TranslationKey)}
-              </strong>
-            </div>
-            <div>
-              <span>{t("overview.scheduler")}</span>
-              <strong className={`status-text status-${stats.scheduler_status}`}>
-                {t(`status.${stats.scheduler_status}` as TranslationKey)}
-              </strong>
-            </div>
-          </div>
-        </div>
-      </section>
+      {!schedulerRunning ? (
+        <Alert
+          type="warning"
+          showIcon
+          message={t("overview.schedulerStoppedTitle")}
+          description={t("overview.schedulerStoppedDescription")}
+        />
+      ) : null}
+
+      <Row gutter={[16, 16]}>
+        <Col xs={24} lg={10}>
+          <Card title={t("overview.poolDistribution")} size="small">
+            <Space direction="vertical" style={{ width: "100%" }} size={14}>
+              {POOL_ORDER.map((pool) => {
+                const count = stats.pools[pool] ?? 0;
+                const meta = POOL_META[pool];
+                return (
+                  <div key={pool}>
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                      <span>{t(meta.labelKey)}</span>
+                      <span className="app-muted">
+                        {formatNumber(count)} · {formatPercent(count / total)}
+                      </span>
+                    </div>
+                    <Progress
+                      percent={Math.round((count / total) * 100)}
+                      strokeColor={meta.color}
+                      showInfo={false}
+                      size="small"
+                    />
+                  </div>
+                );
+              })}
+              <div className="app-muted" style={{ fontSize: 12 }}>
+                {t("overview.lastValidation")}: {formatDateTime(stats.last_validate_at)}
+                {stats.average_latency_ms !== null
+                  ? ` · ${t("overview.avgLatency")} ${formatLatency(stats.average_latency_ms)}`
+                  : ""}
+              </div>
+            </Space>
+          </Card>
+        </Col>
+        <Col xs={24} lg={14}>
+          <Card
+            title={t("overview.recentEvents")}
+            size="small"
+            extra={<Link to="/logs">{t("common.viewAll")}</Link>}
+          >
+            <List
+              size="small"
+              loading={eventsQuery.isLoading}
+              dataSource={eventsQuery.data?.items ?? []}
+              locale={{ emptyText: t("overview.noEvents") }}
+              renderItem={(event) => (
+                <List.Item>
+                  <List.Item.Meta
+                    title={
+                      <Space size={8} wrap>
+                        <Tag
+                          color={
+                            event.level === "error"
+                              ? "error"
+                              : event.level === "warning"
+                                ? "warning"
+                                : "default"
+                          }
+                        >
+                          {event.level}
+                        </Tag>
+                        <span>{event.message}</span>
+                      </Space>
+                    }
+                    description={`${event.type} · ${formatDateTime(event.created_at)}`}
+                  />
+                </List.Item>
+              )}
+            />
+          </Card>
+        </Col>
+      </Row>
     </div>
   );
 }

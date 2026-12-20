@@ -79,6 +79,7 @@ def build_catalog_providers(settings: Settings) -> list[ProxyProvider]:
             file_type=source.file_type,
             max_bytes=settings.provider_url_max_bytes,
             max_proxies=settings.provider_source_max_proxies,
+            block_private=settings.safe_block_private_networks,
         )
         for source in load_source_catalog(settings.provider_source_catalog_file)
     ]

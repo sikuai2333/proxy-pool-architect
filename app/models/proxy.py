@@ -42,3 +42,7 @@ class ProxyFilters(BaseModel):
     source: str | None = None
     query: str | None = None
     min_score: int | None = None
+    # Multi-value filters used for API-key restrictions; both are optional and
+    # combined with AND when both a single value and a list are present.
+    schemes: list[ProxyScheme] | None = None
+    countries: list[str] | None = None

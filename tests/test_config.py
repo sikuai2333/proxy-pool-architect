@@ -46,9 +46,21 @@ def test_settings_parse_csv_env_inputs(monkeypatch) -> None:
     ]
 
 
-def test_settings_require_admin_credentials_when_auth_enabled() -> None:
+def test_settings_require_turnstile_keys_when_enabled() -> None:
     with pytest.raises(
         ValueError,
-        match="AUTH_ENABLED requires both AUTH_ADMIN_USERNAME and AUTH_ADMIN_PASSWORD",
+        match="TURNSTILE_ENABLED requires both TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY",
     ):
-        Settings(auth_enabled=True, auth_admin_username="admin", auth_admin_password="")
+        Settings(_env_file=None, turnstile_enabled=True, turnstile_site_key="site")
+    settings = Settings(
+        _env_file=None,
+        turnstile_enabled=True,
+        turnstile_site_key="site",
+        turnstile_secret_key="secret",
+    )
+    assert settings.turnstile_enabled is True
+
+
+def test_default_session_cookie_name_is_neutral() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.auth_session_cookie_name == "admin_session"

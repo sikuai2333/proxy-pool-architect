@@ -17,17 +17,28 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import hmac
 import random
+import re
+from ipaddress import IPv4Address, ip_address
 
 from loguru import logger
 
 from app.models.proxy import ProxyEndpoint, ProxyFilters
+from app.services.rule_service import (
+    ProxyRuleSet,
+    load_selection_policy,
+    select_best_from,
+)
 from app.storage.sqlite_store import SQLiteStore
+from app.utils.safe_fetch import is_private_host_literal
 
 _PROXY_CONNECT_TIMEOUT = 10
 _RELAY_BUF_SIZE = 65536
 _MAX_REQUEST_HEADERS = 100
+_TARGET_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 
 
 class ProxyGateway:
@@ -39,6 +50,9 @@ class ProxyGateway:
         default_country: str | None = None,
         default_scheme: str | None = None,
         default_strategy: str = "best",
+        block_private_targets: bool = True,
+        username: str | None = None,
+        password: str | None = None,
     ) -> None:
         self._store = store
         self._host = host
@@ -46,12 +60,19 @@ class ProxyGateway:
         self._default_country = default_country
         self._default_scheme = default_scheme
         self._default_strategy = default_strategy
+        self._block_private_targets = block_private_targets
+        self._username = username or ""
+        self._password = password or ""
         self._server: asyncio.Server | None = None
         self._rotate_index = 0
 
     @property
     def running(self) -> bool:
         return self._server is not None and self._server.is_serving()
+
+    @property
+    def auth_required(self) -> bool:
+        return bool(self._username and self._password)
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(
@@ -78,32 +99,20 @@ class ProxyGateway:
 
             parts = line.split()
             if len(parts) < 3 or parts[0].upper() != "CONNECT":
-                writer.write(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n")
-                await writer.drain()
-                writer.close()
+                await self._respond(writer, b"HTTP/1.1 405 Method Not Allowed\r\n\r\n")
                 return
 
-            target = parts[1]
-            if ":" in target:
-                host, port_str = target.rsplit(":", 1)
-                host = host.strip("[]")
-                try:
-                    port = int(port_str)
-                    if not 1 <= port <= 65535 or not host:
-                        raise ValueError("invalid CONNECT target")
-                except ValueError:
-                    writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
-                    await writer.drain()
-                    writer.close()
-                    return
-            else:
-                host = target
-                port = 443
+            try:
+                host, port = _parse_connect_target(parts[1])
+            except ValueError:
+                await self._respond(writer, b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                return
 
-            # Read headers for per-connection config
+            # Read headers for per-connection config and optional gateway auth.
             country = self._default_country
             scheme = self._default_scheme
             strategy = self._default_strategy
+            proxy_authorization: str | None = None
 
             for _ in range(_MAX_REQUEST_HEADERS):
                 header_line = await asyncio.wait_for(reader.readline(), timeout=10)
@@ -117,15 +126,32 @@ class ProxyGateway:
                     scheme = header.split(":", 1)[1].strip() or None
                 elif low.startswith("x-proxy-strategy:"):
                     strategy = header.split(":", 1)[1].strip() or self._default_strategy
+                elif low.startswith("proxy-authorization:"):
+                    proxy_authorization = header.split(":", 1)[1].strip()
+
+            if self.auth_required and not self._authorized(proxy_authorization):
+                await self._respond(
+                    writer,
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+                    b'Proxy-Authenticate: Basic realm="ProxyPool Gateway"\r\n\r\n',
+                )
+                return
+
+            if self._block_private_targets and is_private_host_literal(host):
+                await self._respond(
+                    writer,
+                    b"HTTP/1.1 403 Forbidden\r\n"
+                    b"X-Proxy-Error: private-target-blocked\r\n\r\n",
+                )
+                return
 
             proxy = await self._select_proxy(country, scheme, strategy)
             if proxy is None:
-                writer.write(
+                await self._respond(
+                    writer,
                     b"HTTP/1.1 503 Service Unavailable\r\n"
-                    b"X-Proxy-Error: no-suitable-proxy\r\n\r\n"
+                    b"X-Proxy-Error: no-suitable-proxy\r\n\r\n",
                 )
-                await writer.drain()
-                writer.close()
                 return
 
             logger.debug(
@@ -135,12 +161,11 @@ class ProxyGateway:
 
             upstream_r, upstream_w = await self._connect_through_proxy(proxy, host, port)
             if upstream_r is None or upstream_w is None:
-                writer.write(
+                await self._respond(
+                    writer,
                     b"HTTP/1.1 502 Bad Gateway\r\n"
-                    b"X-Proxy-Error: upstream-connect-failed\r\n\r\n"
+                    b"X-Proxy-Error: upstream-connect-failed\r\n\r\n",
                 )
-                await writer.drain()
-                writer.close()
                 return
 
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -159,6 +184,23 @@ class ProxyGateway:
             with contextlib.suppress(Exception):
                 writer.close()
 
+    def _authorized(self, header_value: str | None) -> bool:
+        if not header_value:
+            return False
+        scheme, _, token = header_value.partition(" ")
+        if scheme.casefold() != "basic" or not token:
+            return False
+        expected = base64.b64encode(
+            f"{self._username}:{self._password}".encode()
+        ).decode("ascii")
+        return hmac.compare_digest(token.strip(), expected)
+
+    @staticmethod
+    async def _respond(writer: asyncio.StreamWriter, payload: bytes) -> None:
+        writer.write(payload)
+        await writer.drain()
+        writer.close()
+
     async def _select_proxy(
         self,
         country: str | None,
@@ -174,21 +216,34 @@ class ProxyGateway:
 
         # Only validated pools (elite, then checked) are eligible. Selecting from
         # every pool would route traffic through raw, cooling-down and dead
-        # proxies as well.
-        if strategy == "random":
-            proxies = await self._store.list_selectable_proxies(filters, limit=50)
-            return random.choice(proxies) if proxies else None
+        # proxies as well. Dashboard selection rules and source weights apply
+        # here too.
+        rule_set = await ProxyRuleSet.load(self._store)
+        policy = await load_selection_policy(self._store)
+        weights = policy.source_weights
+        if strategy == "best" and not rule_set.active and not weights:
+            return await self._store.get_best_proxy(filters)
 
-        if strategy == "rotate":
-            proxies = await self._store.list_selectable_proxies(filters, limit=50)
-            if proxies:
-                proxy = proxies[self._rotate_index % len(proxies)]
-                self._rotate_index += 1
-                return proxy
+        limit = 50 if strategy in {"random", "rotate"} else 500
+        candidates = await self._store.list_selectable_proxies(filters, limit=limit)
+        allowed = (
+            [proxy for proxy in candidates if rule_set.allows(proxy)]
+            if rule_set.active
+            else candidates
+        )
+        if not allowed:
             return None
 
-        # Default: "best" — highest score
-        return await self._store.get_best_proxy(filters)
+        if strategy == "random":
+            return random.choice(allowed)
+
+        if strategy == "rotate":
+            proxy = allowed[self._rotate_index % len(allowed)]
+            self._rotate_index += 1
+            return proxy
+
+        # Default: "best" — highest weighted score in the best pool.
+        return select_best_from(allowed, weights)
 
     async def _connect_through_proxy(
         self,
@@ -222,15 +277,17 @@ class ProxyGateway:
                 return None, None
             return upstream_r, upstream_w
 
-        # HTTP proxy — send CONNECT
+        # HTTP proxy — send CONNECT. IPv6 literals must stay bracketed in the
+        # request line and Host header (RFC 9110 authority-form).
+        authority = _format_authority(target_host, target_port)
         req_lines = [
-            f"CONNECT {target_host}:{target_port} HTTP/1.1",
-            f"Host: {target_host}:{target_port}",
+            f"CONNECT {authority} HTTP/1.1",
+            f"Host: {authority}",
         ]
         if proxy.username and proxy.password:
-            import base64
-
-            creds = base64.b64encode(f"{proxy.username}:{proxy.password}".encode()).decode()
+            creds = base64.b64encode(
+                f"{proxy.username}:{proxy.password}".encode()
+            ).decode()
             req_lines.append(f"Proxy-Authorization: Basic {creds}")
         req_lines.append("")
         req_lines.append("")
@@ -301,42 +358,122 @@ class ProxyGateway:
             elif resp[1] != 0x00:
                 return False
 
-            # CONNECT request
-            host_bytes = target_host.encode("idna")[:255]
-            req = bytearray([0x05, 0x01, 0x00, 0x03, len(host_bytes)])
-            req.extend(host_bytes)
+            # CONNECT request with the proper ATYP for IPv4 / IPv6 / domain.
+            req = bytearray([0x05, 0x01, 0x00])
+            req.extend(_encode_socks5_address(target_host))
             req.extend(target_port.to_bytes(2, "big"))
             writer.write(bytes(req))
             await writer.drain()
 
-            resp = await asyncio.wait_for(reader.read(10), timeout=_PROXY_CONNECT_TIMEOUT)
-            return len(resp) >= 2 and resp[1] == 0x00
+            return await self._read_socks5_reply(reader)
 
         # SOCKS4 / SOCKS4a
         if version == "socks4":
             import socket
 
             try:
+                address = ip_address(target_host)
+            except ValueError:
+                address = None
+            if address is not None and not isinstance(address, IPv4Address):
+                # SOCKS4 cannot carry IPv6 destinations.
+                return False
+            try:
+                if address is None:
+                    raise OSError("not an IPv4 literal")
                 addr = socket.inet_aton(target_host)
                 req = bytearray([0x04, 0x01])
                 req.extend(target_port.to_bytes(2, "big"))
                 req.extend(addr)
                 req.append(0x00)
             except OSError:
-                # SOCKS4a
-                addr = b"\x00\x00\x00\x01"
+                # SOCKS4a: let the proxy resolve the hostname.
+                host_bytes = target_host.encode("ascii")
                 req = bytearray([0x04, 0x01])
                 req.extend(target_port.to_bytes(2, "big"))
-                req.extend(addr)
+                req.extend(b"\x00\x00\x00\x01")
                 req.append(0x00)
-                req.extend(target_host.encode("ascii"))
+                req.extend(host_bytes)
                 req.append(0x00)
             writer.write(bytes(req))
             await writer.drain()
-            resp = await asyncio.wait_for(reader.read(8), timeout=_PROXY_CONNECT_TIMEOUT)
-            return len(resp) >= 2 and resp[1] == 0x5A
+            reply = await asyncio.wait_for(
+                reader.readexactly(8), timeout=_PROXY_CONNECT_TIMEOUT
+            )
+            return reply[1] == 0x5A
 
         return False
+
+    async def _read_socks5_reply(self, reader: asyncio.StreamReader) -> bool:
+        # Read the whole reply (VER REP RSV ATYP BND.ADDR BND.PORT). A partial
+        # read would leave reply bytes in the stream and corrupt the tunnel.
+        header = await asyncio.wait_for(
+            reader.readexactly(4), timeout=_PROXY_CONNECT_TIMEOUT
+        )
+        if header[0] != 0x05 or header[1] != 0x00:
+            return False
+        atyp = header[3]
+        if atyp == 0x01:
+            remaining = 6
+        elif atyp == 0x04:
+            remaining = 18
+        elif atyp == 0x03:
+            length = await asyncio.wait_for(
+                reader.readexactly(1), timeout=_PROXY_CONNECT_TIMEOUT
+            )
+            remaining = length[0] + 2
+        else:
+            return False
+        await asyncio.wait_for(
+            reader.readexactly(remaining), timeout=_PROXY_CONNECT_TIMEOUT
+        )
+        return True
+
+
+def _parse_connect_target(target: str) -> tuple[str, int]:
+    """Parse ``host:port`` / ``[v6]:port`` / ``host`` into ``(host, port)``."""
+    if target.startswith("["):
+        end = target.find("]")
+        if end <= 1:
+            raise ValueError("invalid IPv6 target")
+        host = target[1:end]
+        remainder = target[end + 1 :]
+        if remainder == "":
+            port = 443
+        elif remainder.startswith(":"):
+            port = int(remainder[1:])
+        else:
+            raise ValueError("invalid CONNECT target")
+    else:
+        colon_count = target.count(":")
+        if colon_count == 1:
+            host, port_str = target.rsplit(":", 1)
+            port = int(port_str)
+        else:
+            # No colon, or a bare IPv6 literal without brackets/port.
+            host, port = target, 443
+    if not host or not _TARGET_RE.fullmatch(host):
+        raise ValueError("invalid CONNECT target")
+    if not 1 <= port <= 65535:
+        raise ValueError("invalid CONNECT target")
+    return host, port
+
+
+def _format_authority(host: str, port: int) -> str:
+    if ":" in host:
+        return f"[{host}]:{port}"
+    return f"{host}:{port}"
+
+
+def _encode_socks5_address(host: str) -> bytes:
+    try:
+        address = ip_address(host)
+    except ValueError:
+        host_bytes = host.encode("idna")[:255]
+        return bytes([0x03, len(host_bytes)]) + host_bytes
+    if isinstance(address, IPv4Address):
+        return b"\x01" + address.packed
+    return b"\x04" + address.packed
 
 
 async def _pipe(

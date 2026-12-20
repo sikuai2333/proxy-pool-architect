@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.models.proxy import ProxyEndpoint
 from app.storage.sqlite_store import SQLiteStore
+from tests.helpers import admin_client
 
 
 def make_proxy(
@@ -36,7 +37,7 @@ def make_client() -> tuple[TestClient, SQLiteStore]:
     app = create_app()
     store = SQLiteStore(tempfile.mktemp(suffix=".db"))
     app.state.store = store
-    return TestClient(app), store
+    return admin_client(app), store
 
 
 def test_get_proxy_returns_best_proxy_without_password() -> None:

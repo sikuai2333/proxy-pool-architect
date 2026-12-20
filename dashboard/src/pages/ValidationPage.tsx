@@ -1,181 +1,147 @@
-import { useEffect, useState } from "react";
+import { PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, App, Button, Card, InputNumber, Space, Statistic, Table, Typography } from "antd";
+import type { ColumnsType } from "antd/es/table";
+import { useState } from "react";
 
-import { EmptyState } from "../components/common/EmptyState";
-import { ErrorState } from "../components/common/ErrorState";
-import { LoadingState } from "../components/common/LoadingState";
-import { PaginationControls } from "../components/common/PaginationControls";
-import { MetricCard } from "../components/dashboard/MetricCard";
-import { ValidationJobTable } from "../components/validation/ValidationJobTable";
+import { fetchValidationJobs, startValidation } from "../api/endpoints";
+import { PageHeader } from "../components/PageHeader";
+import { StatusTag } from "../components/StatusTag";
 import { useI18n } from "../i18n";
-import { dashboardApi, dashboardDataMode } from "../lib/api-client";
-import type { EventLogEntry, OverviewData, PaginatedResponse, ValidationJob } from "../types";
-
-const JOB_PAGE_SIZE = 10;
-const EVENT_SAMPLE_SIZE = 50;
-
-function countErrorTypes(events: EventLogEntry[]) {
-  const counts = new Map<string, number>();
-  events.forEach((event) => {
-    if (event.level === "warning" || event.level === "error") {
-      counts.set(event.type, (counts.get(event.type) ?? 0) + 1);
-    }
-  });
-
-  return [...counts.entries()]
-    .map(([type, total]) => ({ type, total }))
-    .sort((left, right) => right.total - left.total);
-}
+import type { ValidationJob } from "../types";
 
 export function ValidationPage() {
-  const { t, language, formatNumber, formatPercent } = useI18n();
-  const [jobs, setJobs] = useState<PaginatedResponse<ValidationJob> | null>(null);
-  const [overview, setOverview] = useState<OverviewData | null>(null);
-  const [events, setEvents] = useState<EventLogEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { t, formatNumber, formatDateTime } = useI18n();
+  const { message } = App.useApp();
+  const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [limit, setLimit] = useState<number | null>(50);
 
-  useEffect(() => {
-    let cancelled = false;
+  const query = useQuery({
+    queryKey: ["validation-jobs", page, pageSize],
+    queryFn: () => fetchValidationJobs(pageSize, (page - 1) * pageSize),
+    placeholderData: (previous) => previous
+  });
 
-    async function load() {
-      setLoading(true);
-      setError(null);
+  const runMutation = useMutation({
+    mutationFn: () => startValidation(limit ?? undefined),
+    onSuccess: (job) => {
+      void message.success(t("validation.runDone", { count: formatNumber(job.checked_count) }));
+      setPage(1);
+      void queryClient.invalidateQueries({ queryKey: ["validation-jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["stats"] });
+      void queryClient.invalidateQueries({ queryKey: ["proxies"] });
+    },
+    onError: (error) => void message.error(error instanceof Error ? error.message : t("validation.runError"))
+  });
 
-      try {
-        const [validationJobs, nextOverview, nextEvents] = await Promise.all([
-          dashboardApi.listValidationJobs(JOB_PAGE_SIZE, (page - 1) * JOB_PAGE_SIZE),
-          dashboardApi.getOverview(),
-          dashboardApi.listEvents(EVENT_SAMPLE_SIZE, 0)
-        ]);
-        if (!cancelled) {
-          if (validationJobs.items.length === 0 && validationJobs.total > 0 && page > 1) {
-            setPage((current) => Math.max(1, current - 1));
-            return;
-          }
-          setJobs(validationJobs);
-          setOverview(nextOverview);
-          setEvents(nextEvents.items);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : t("validation.loadError"));
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    }
+  const columns: ColumnsType<ValidationJob> = [
+    {
+      title: "ID",
+      dataIndex: "id",
+      key: "id",
+      width: 170,
+      render: (value: string) => <span className="app-mono">{value}</span>
+    },
+    {
+      title: t("validation.status"),
+      dataIndex: "status",
+      key: "status",
+      width: 110,
+      render: (status: ValidationJob["status"]) => (
+        <StatusTag tone={status === "finished" ? "success" : status === "failed" ? "error" : "processing"}>
+          {status}
+        </StatusTag>
+      )
+    },
+    {
+      title: t("validation.startedAt"),
+      dataIndex: "started_at",
+      key: "started_at",
+      width: 160,
+      render: (value: string) => formatDateTime(value)
+    },
+    {
+      title: t("validation.finishedAt"),
+      dataIndex: "finished_at",
+      key: "finished_at",
+      width: 160,
+      render: (value: string | null | undefined) => formatDateTime(value)
+    },
+    { title: t("validation.checked"), dataIndex: "checked_count", key: "checked_count", width: 100, render: (v: number) => formatNumber(v) },
+    { title: t("validation.success"), dataIndex: "success_count", key: "success_count", width: 100, render: (v: number) => formatNumber(v) },
+    { title: t("validation.failed"), dataIndex: "fail_count", key: "fail_count", width: 100, render: (v: number) => formatNumber(v) },
+    { title: t("validation.timeout"), dataIndex: "timeout_count", key: "timeout_count", width: 100, render: (v: number) => formatNumber(v) }
+  ];
 
-    void load();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [language, page]);
-
-  if (loading) {
-    return <LoadingState label={t("validation.loading")} />;
-  }
-
-  if (error) {
-    return <ErrorState message={error} />;
-  }
-
-  if (!jobs || jobs.items.length === 0 || !overview) {
-    return <EmptyState title={t("validation.emptyTitle")} message={t("validation.emptyMessage")} />;
-  }
-
-  const totalChecked = jobs.items.reduce((sum, item) => sum + item.checked_count, 0);
-  const totalSuccess = jobs.items.reduce((sum, item) => sum + item.success_count, 0);
-  const totalTimeout = jobs.items.reduce((sum, item) => sum + item.timeout_count, 0);
-  const errorTypes = countErrorTypes(events);
-  const totalPages = Math.max(1, Math.ceil(jobs.total / JOB_PAGE_SIZE));
+  const lastJob = query.data?.items[0];
 
   return (
-    <div className="section-page">
-      <section className="panel panel-note">
-        <h2>{t("validation.statusTitle")}</h2>
-        <p>
-          {dashboardDataMode === "live"
-            ? t("validation.liveNote")
-            : t("validation.mockNote")}
-        </p>
-      </section>
+    <div className="app-section-stack">
+      <PageHeader title={t("validation.title")} description={t("validation.description")} />
 
-      <section className="metric-section">
-        <MetricCard
-          label={t("validation.recentSuccessRate")}
-          value={formatPercent(totalChecked > 0 ? totalSuccess / totalChecked : null)}
-          detail={t("validation.recentSuccessDetail")}
-          tone="good"
-        />
-        <MetricCard
-          label={t("validation.timeoutRate")}
-          value={formatPercent(totalChecked > 0 ? totalTimeout / totalChecked : null)}
-          detail={t("validation.timeoutEvents", { count: formatNumber(totalTimeout) })}
-          tone="warning"
-        />
-        <MetricCard
-          label={t("overview.deadProxies")}
-          value={formatNumber(overview.stats.dead)}
-          detail={t("validation.deadDetail")}
-          tone="danger"
-        />
-        <MetricCard
-          label={t("overview.checkedProxies")}
-          value={formatNumber(overview.stats.checked)}
-          detail={t("validation.checkedDetail")}
-          tone="good"
-        />
-      </section>
+      <Card size="small">
+        <Space wrap size={16} align="center">
+          <Space>
+            <Typography.Text>{t("validation.batchSize")}</Typography.Text>
+            <InputNumber min={1} max={2000} value={limit} onChange={setLimit} style={{ width: 120 }} />
+          </Space>
+          <Button
+            type="primary"
+            icon={<PlayCircleOutlined />}
+            loading={runMutation.isPending}
+            onClick={() => runMutation.mutate()}
+          >
+            {t("validation.runNow")}
+          </Button>
+          <Button icon={<ReloadOutlined />} loading={query.isFetching} onClick={() => void query.refetch()}>
+            {t("common.refresh")}
+          </Button>
+          <Typography.Text type="secondary">{t("validation.runHint")}</Typography.Text>
+        </Space>
+      </Card>
 
-      <section className="panel">
-        <div className="panel-header">
-          <div>
-            <h2>{t("validation.recentJobs")}</h2>
-            <p>
-              {t("common.listRange", {
-                start: formatNumber(jobs.offset + 1),
-                end: formatNumber(jobs.offset + jobs.items.length),
-                total: formatNumber(jobs.total)
-              })}
-            </p>
-          </div>
-          <PaginationControls
-            ariaLabel={t("validation.paginationLabel")}
-            page={page}
-            totalPages={totalPages}
-            disabled={loading}
-            onPrevious={() => setPage((current) => Math.max(1, current - 1))}
-            onNext={() => setPage((current) => Math.min(totalPages, current + 1))}
-          />
-        </div>
-        <ValidationJobTable items={jobs.items} />
-      </section>
+      {lastJob ? (
+        <Space size={32} wrap>
+          <Statistic title={t("validation.lastChecked")} value={formatNumber(lastJob.checked_count)} />
+          <Statistic title={t("validation.lastSuccess")} value={formatNumber(lastJob.success_count)} />
+          <Statistic title={t("validation.lastFailed")} value={formatNumber(lastJob.fail_count)} />
+          <Statistic title={t("validation.lastTimeout")} value={formatNumber(lastJob.timeout_count)} />
+        </Space>
+      ) : null}
 
-      <section className="panel">
-        <div className="panel-header">
-          <div>
-            <h2>{t("validation.commonErrors")}</h2>
-            <p>{t("validation.commonErrorsDescription")}</p>
-          </div>
-        </div>
-        <div className="stack-list">
-          {errorTypes.slice(0, 5).map((item) => (
-            <div key={item.type} className="stack-row">
-              <div className="stack-row-header">
-                <strong>{item.type}</strong>
-                <span>{t("validation.eventsCount", { count: formatNumber(item.total) })}</span>
-              </div>
-              <div className="stack-track" aria-hidden="true">
-                <div className="stack-fill stack-fill-warning" style={{ width: `${Math.max(12, item.total * 18)}%` }} />
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
+      {query.isError ? (
+        <Alert
+          type="error"
+          showIcon
+          message={t("validation.loadError")}
+          action={<Button size="small" onClick={() => void query.refetch()}>{t("common.retry")}</Button>}
+        />
+      ) : null}
+
+      <Card size="small" styles={{ body: { padding: 0 } }}>
+        <Table<ValidationJob>
+          rowKey="id"
+          size="middle"
+          loading={query.isLoading}
+          columns={columns}
+          dataSource={query.data?.items ?? []}
+          locale={{ emptyText: t("validation.empty") }}
+          scroll={{ x: 920 }}
+          pagination={{
+            current: page,
+            pageSize,
+            total: query.data?.total ?? 0,
+            showSizeChanger: true,
+            showTotal: (total) => t("common.totalItems", { total: formatNumber(total) }),
+            onChange: (nextPage, nextSize) => {
+              setPage(nextSize !== pageSize ? 1 : nextPage);
+              setPageSize(nextSize);
+            }
+          }}
+        />
+      </Card>
     </div>
   );
 }

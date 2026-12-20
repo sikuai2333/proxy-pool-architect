@@ -11,10 +11,12 @@ class TorProvider(ProxyProvider):
         socks_host: str = "127.0.0.1",
         socks_port: int = 9050,
         enabled: bool = True,
+        name: str = "tor",
     ) -> None:
         self._socks_host = socks_host
         self._socks_port = socks_port
         self.enabled = enabled
+        self.name = name
 
     async def fetch(self) -> list[ProxyEndpoint]:
         if not self.enabled:

@@ -17,9 +17,18 @@ from app.models.provider import ProviderFetchResult
 from app.models.url_import import ProxyListFileType, ProxyUrlImportResponse
 from app.providers.manager import ProviderManager
 from app.services.runtime_activity_service import RuntimeActivityService
+from app.services.source_service import build_provider_from_source
 from app.services.url_import_service import ProxyUrlImportError, ProxyUrlImportService
 from app.storage.sqlite_store import SQLiteStore
 from app.utils.time import utc_now_iso
+
+
+def _clamp(value: int, minimum: int, maximum: int) -> int:
+    return max(minimum, min(maximum, value))
+
+
+def _clamp_float(value: float, minimum: float, maximum: float) -> float:
+    return max(minimum, min(maximum, value))
 
 
 class DashboardApiService:
@@ -64,9 +73,15 @@ class DashboardApiService:
 
     async def list_provider_summaries(self) -> list[ProviderSummary]:
         source_counts = await self._store.count_by_source()
+        dynamic_providers = [
+            build_provider_from_source(source, self._settings)
+            for source in await self._store.list_fetch_sources()
+        ]
         configured = {
             provider.name: ProviderSummary(name=provider.name, enabled=provider.enabled)
-            for provider in ProviderManager.from_settings(self._settings).providers
+            for provider in ProviderManager.from_settings(
+                self._settings, extra_providers=dynamic_providers
+            ).providers
         }
         runtime = self._runtime_activity.snapshot_provider_states()
 
@@ -159,13 +174,19 @@ class DashboardApiService:
         return self._runtime_activity.list_events(limit=limit, offset=offset)
 
     def get_settings(self) -> DashboardSettings:
+        # Clamp rather than reject: settings can be mutated at runtime (tests,
+        # older .env files), and a GET must never fail with a 500.
         return DashboardSettings(
-            fetch_interval_seconds=self._settings.fetch_interval_seconds,
-            validate_interval_seconds=self._settings.validate_interval_seconds,
-            validate_timeout_seconds=self._settings.validate_timeout_seconds,
-            validate_concurrency=self._settings.validate_concurrency,
-            min_elite_score=self._settings.min_elite_score,
-            cooldown_seconds=self._settings.cooldown_seconds,
+            fetch_interval_seconds=_clamp(self._settings.fetch_interval_seconds, 60, 604800),
+            validate_interval_seconds=_clamp(
+                self._settings.validate_interval_seconds, 30, 604800
+            ),
+            validate_timeout_seconds=_clamp_float(
+                self._settings.validate_timeout_seconds, 1.0, 120.0
+            ),
+            validate_concurrency=_clamp(self._settings.validate_concurrency, 1, 500),
+            min_elite_score=_clamp(self._settings.min_elite_score, 0, 100),
+            cooldown_seconds=_clamp(self._settings.cooldown_seconds, 1, 2592000),
             safe_networking=SafeNetworkingSettings(
                 authorized_targets_only=self._settings.safe_authorized_targets_only,
                 block_private_networks=self._settings.safe_block_private_networks,

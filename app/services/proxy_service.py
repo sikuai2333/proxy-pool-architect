@@ -1,8 +1,15 @@
 from app.models.api import ReportProxyRequest
 from app.models.proxy import ProxyEndpoint, ProxyFilters, ProxyPool
+from app.services.rule_service import (
+    ProxyRuleSet,
+    load_selection_policy,
+    select_best_from,
+)
 from app.services.scoring_service import clamp_score
 from app.storage.sqlite_store import SQLiteStore
 from app.utils.time import utc_now_iso, utc_plus_seconds_iso
+
+_RULE_CANDIDATE_LIMIT = 500
 
 
 class ProxyService:
@@ -21,12 +28,13 @@ class ProxyService:
         filters: ProxyFilters,
         session_id: str | None = None,
     ) -> ProxyEndpoint | None:
+        rule_set = await ProxyRuleSet.load(self._store)
         if session_id is not None:
-            pinned_proxy = await self._get_session_proxy(session_id, filters)
+            pinned_proxy = await self._get_session_proxy(session_id, filters, rule_set)
             if pinned_proxy is not None:
                 return pinned_proxy
 
-        proxy = await self._store.get_best_proxy(filters)
+        proxy = await self._pick_proxy(filters, rule_set)
         if proxy is not None and session_id is not None:
             await self._store.bind_session_proxy(
                 session_id=session_id,
@@ -34,6 +42,25 @@ class ProxyService:
                 ttl_seconds=self._session_affinity_ttl_seconds,
             )
         return proxy
+
+    async def _pick_proxy(
+        self,
+        filters: ProxyFilters,
+        rule_set: ProxyRuleSet,
+    ) -> ProxyEndpoint | None:
+        policy = await load_selection_policy(self._store)
+        weights = policy.source_weights
+        if not rule_set.active and not weights:
+            return await self._store.get_best_proxy(filters)
+        candidates = await self._store.list_selectable_proxies(
+            filters, limit=_RULE_CANDIDATE_LIMIT
+        )
+        allowed = (
+            [proxy for proxy in candidates if rule_set.allows(proxy)]
+            if rule_set.active
+            else candidates
+        )
+        return select_best_from(allowed, weights)
 
     async def list_proxies(
         self,
@@ -106,6 +133,7 @@ class ProxyService:
         self,
         session_id: str,
         filters: ProxyFilters,
+        rule_set: ProxyRuleSet,
     ) -> ProxyEndpoint | None:
         proxy_id = await self._store.get_session_proxy_id(session_id)
         if proxy_id is None:
@@ -118,15 +146,21 @@ class ProxyService:
             return None
         if not self._matches_filters(proxy, filters):
             return None
+        if not rule_set.allows(proxy):
+            return None
         return proxy
 
     @staticmethod
     def _matches_filters(proxy: ProxyEndpoint, filters: ProxyFilters) -> bool:
         if filters.scheme is not None and proxy.scheme != filters.scheme:
             return False
+        if filters.schemes is not None and proxy.scheme not in filters.schemes:
+            return False
         if filters.anonymity is not None and proxy.anonymity != filters.anonymity:
             return False
         if filters.country is not None and proxy.country != filters.country:
+            return False
+        if filters.countries is not None and proxy.country not in filters.countries:
             return False
         if filters.source is not None and proxy.source != filters.source:
             return False

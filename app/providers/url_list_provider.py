@@ -35,6 +35,7 @@ class UrlListProvider(ProxyProvider):
         file_type: ProxyListFileType = "all",
         max_bytes: int = DEFAULT_MAX_BYTES,
         max_proxies: int | None = None,
+        block_private: bool = False,
     ) -> None:
         self.name = name
         self._urls = urls
@@ -45,6 +46,7 @@ class UrlListProvider(ProxyProvider):
         self._file_type: ProxyListFileType = file_type
         self._max_bytes = max_bytes
         self._max_proxies = max_proxies
+        self._block_private = block_private
 
     async def fetch(self) -> list[ProxyEndpoint]:
         if not self.enabled:
@@ -79,7 +81,12 @@ class UrlListProvider(ProxyProvider):
                 if try_url != url:
                     log_mirror_attempt(try_url, url)
                 try:
-                    content = await fetch_text(client, try_url, max_bytes=self._max_bytes)
+                    content = await fetch_text(
+                        client,
+                        try_url,
+                        max_bytes=self._max_bytes,
+                        block_private=self._block_private,
+                    )
                 except SafeFetchError as exc:
                     last_error = exc
                     logger.debug(

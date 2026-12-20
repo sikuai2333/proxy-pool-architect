@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>登录</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f5f8;
+      --card: #ffffff;
+      --text: #1f2329;
+      --muted: #6b7280;
+      --border: #dfe3ec;
+      --input: #ffffff;
+      --accent: #2f6fed;
+      --accent-hover: #255cd0;
+      --danger: #d13b3b;
+      --shadow: 0 18px 50px rgba(22, 28, 45, 0.12);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1218;
+        --card: #171b24;
+        --text: #e7eaf0;
+        --muted: #9aa3b2;
+        --border: #2a3140;
+        --input: #11151d;
+        --accent: #5b8cff;
+        --accent-hover: #6f9bff;
+        --danger: #ff7a7a;
+        --shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      min-height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .card {
+      width: 100%;
+      max-width: 392px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      padding: 34px 30px 26px;
+    }
+    .mark {
+      width: 46px;
+      height: 46px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+      color: var(--accent);
+      margin-bottom: 18px;
+    }
+    .mark svg { width: 24px; height: 24px; display: block; }
+    h1 { margin: 0 0 6px; font-size: 22px; font-weight: 650; letter-spacing: 0.2px; }
+    .subtitle { margin: 0 0 24px; color: var(--muted); font-size: 14px; line-height: 1.55; }
+    form { display: flex; flex-direction: column; gap: 14px; }
+    label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+    input[type="text"], input[type="password"] {
+      width: 100%;
+      height: 42px;
+      padding: 0 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--input);
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    input[type="text"]:focus, input[type="password"]:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+    }
+    .turnstile { min-height: 0; display: flex; justify-content: center; }
+    .turnstile[hidden] { display: none; }
+    button[type="submit"] {
+      height: 44px;
+      margin-top: 4px;
+      border: none;
+      border-radius: 9px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+    button[type="submit"]:hover:not(:disabled) { background: var(--accent-hover); }
+    button[type="submit"]:disabled { opacity: 0.65; cursor: not-allowed; }
+    .error {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--danger);
+      background: color-mix(in srgb, var(--danger) 11%, transparent);
+      border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+    }
+    .error[hidden], .hint[hidden] { display: none; }
+    .hint { margin: 16px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+    .footer {
+      margin-top: 20px;
+      display: flex;
+      justify-content: center;
+      gap: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .linklike {
+      background: none;
+      border: none;
+      padding: 0;
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .linklike:hover { color: var(--text); }
+    .skeleton { height: 14px; border-radius: 7px; background: var(--border); opacity: 0.6; margin-bottom: 12px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main class="card" aria-live="polite">
+    <div class="mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="10" width="16" height="11" rx="2"></rect>
+        <path d="M8 10V7a4 4 0 0 1 8 0v3"></path>
+        <circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none"></circle>
+      </svg>
+    </div>
+    <h1 id="heading">正在加载…</h1>
+    <p class="subtitle" id="subtitle"></p>
+
+    <div id="loading" aria-busy="true">
+      <div class="skeleton" style="width: 100%"></div>
+      <div class="skeleton" style="width: 82%"></div>
+      <div class="skeleton" style="width: 64%"></div>
+    </div>
+
+    <form id="form" hidden novalidate>
+      <label class="field" id="setup-token-field" hidden>
+        <span id="setup-token-label"></span>
+        <input type="text" id="setup-token" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field">
+        <span id="username-label"></span>
+        <input type="text" id="username" autocomplete="username" spellcheck="false">
+      </label>
+      <label class="field">
+        <span id="password-label"></span>
+        <input type="password" id="password" autocomplete="current-password">
+      </label>
+      <label class="field" id="confirm-field" hidden>
+        <span id="confirm-label"></span>
+        <input type="password" id="confirm-password" autocomplete="new-password">
+      </label>
+      <div id="turnstile" class="turnstile" hidden></div>
+      <p id="error" class="error" role="alert" hidden></p>
+      <button type="submit" id="submit"></button>
+    </form>
+
+    <p class="hint" id="hint" hidden></p>
+
+    <div class="footer">
+      <button type="button" class="linklike" id="lang-toggle">English</button>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      var translations = {
+        zh: {
+          pageTitle: "登录",
+          heading: "管理员登录",
+          subtitle: "请输入管理员账号以继续",
+          setupHeading: "初始化管理员",
+          setupSubtitle: "创建首个管理员账号后即可登录",
+          setupToken: "初始化令牌",
+          username: "用户名",
+          password: "密码",
+          confirm: "确认密码",
+          submit: "登录",
+          setupSubmit: "创建并登录",
+          working: "请稍候…",
+          loading: "正在加载…",
+          loadFailed: "服务暂时不可用，请稍后重试。",
+          retry: "重试",
+          missingFields: "请填写完整信息。",
+          passwordShort: "密码至少需要 8 个字符。",
+          passwordMismatch: "两次输入的密码不一致。",
+          turnstileRequired: "请先完成人机验证。",
+          turnstileFailed: "人机验证失败，请重试。",
+          turnstileLoadFailed: "人机验证加载失败，请刷新页面重试。",
+          invalidCredentials: "用户名或密码错误。",
+          invalidSetupToken: "初始化令牌不正确。",
+          tooMany: "尝试次数过多，请在 {seconds} 秒后重试。",
+          tooManyGeneric: "尝试次数过多，请稍后再试。",
+          failed: "操作失败，请稍后重试。",
+          language: "English"
+        },
+        en: {
+          pageTitle: "Sign in",
+          heading: "Administrator sign in",
+          subtitle: "Enter your administrator account to continue",
+          setupHeading: "Set up administrator",
+          setupSubtitle: "Create the first administrator account to continue",
+          setupToken: "Setup token",
+          username: "Username",
+          password: "Password",
+          confirm: "Confirm password",
+          submit: "Sign in",
+          setupSubmit: "Create and sign in",
+          working: "Please wait…",
+          loading: "Loading…",
+          loadFailed: "Service is temporarily unavailable. Please try again later.",
+          retry: "Retry",
+          missingFields: "Please complete all fields.",
+          passwordShort: "Password must be at least 8 characters.",
+          passwordMismatch: "Passwords do not match.",
+          turnstileRequired: "Please complete the human verification first.",
+          turnstileFailed: "Human verification failed. Please try again.",
+          turnstileLoadFailed: "Verification could not be loaded. Please refresh the page.",
+          invalidCredentials: "Incorrect username or password.",
+          invalidSetupToken: "Invalid setup token.",
+          tooMany: "Too many attempts. Try again in {seconds} seconds.",
+          tooManyGeneric: "Too many attempts. Please try again later.",
+          failed: "Request failed. Please try again later.",
+          language: "中文"
+        }
+      };
+
+      var lang = (navigator.language || "zh").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
+      var state = {
+        setupRequired: false,
+        turnstileEnabled: false,
+        turnstileSiteKey: null,
+        turnstileWidget: null,
+        turnstileToken: "",
+        pending: false
+      };
+
+      var el = {
+        heading: document.getElementById("heading"),
+        subtitle: document.getElementById("subtitle"),
+        loading: document.getElementById("loading"),
+        form: document.getElementById("form"),
+        setupTokenField: document.getElementById("setup-token-field"),
+        setupTokenLabel: document.getElementById("setup-token-label"),
+        setupToken: document.getElementById("setup-token"),
+        usernameLabel: document.getElementById("username-label"),
+        username: document.getElementById("username"),
+        passwordLabel: document.getElementById("password-label"),
+        password: document.getElementById("password"),
+        confirmField: document.getElementById("confirm-field"),
+        confirmLabel: document.getElementById("confirm-label"),
+        confirmPassword: document.getElementById("confirm-password"),
+        turnstile: document.getElementById("turnstile"),
+        error: document.getElementById("error"),
+        submit: document.getElementById("submit"),
+        hint: document.getElementById("hint"),
+        langToggle: document.getElementById("lang-toggle")
+      };
+
+      function tr(key) { return translations[lang][key] || translations.en[key] || key; }
+
+      function applyTexts() {
+        var t = translations[lang];
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        document.title = tr("pageTitle");
+        el.heading.textContent = state.setupRequired ? tr("setupHeading") : tr("heading");
+        el.subtitle.textContent = state.setupRequired ? tr("setupSubtitle") : tr("subtitle");
+        el.setupTokenLabel.textContent = tr("setupToken");
+        el.usernameLabel.textContent = tr("username");
+        el.passwordLabel.textContent = tr("password");
+        el.confirmLabel.textContent = tr("confirm");
+        el.submit.textContent = state.pending
+          ? tr("working")
+          : state.setupRequired ? tr("setupSubmit") : tr("submit");
+        el.langToggle.textContent = tr("language");
+        if (el.error.dataset.key) {
+          var template = tr(el.error.dataset.key);
+          var seconds = el.error.dataset.seconds || "";
+          el.error.textContent = template.replace("{seconds}", seconds);
+        }
+      }
+
+      function showError(key, values) {
+        el.error.dataset.key = key;
+        el.error.dataset.seconds = values && values.seconds != null ? String(values.seconds) : "";
+        var template = tr(key);
+        if (values && values.seconds != null) {
+          template = template.replace("{seconds}", String(values.seconds));
+        }
+        el.error.textContent = template;
+        el.error.hidden = false;
+      }
+
+      function clearError() {
+        delete el.error.dataset.key;
+        delete el.error.dataset.seconds;
+        el.error.hidden = true;
+        el.error.textContent = "";
+      }
+
+      function setPending(pending) {
+        state.pending = pending;
+        el.submit.disabled = pending;
+        el.submit.textContent = pending ? tr("working") : state.setupRequired ? tr("setupSubmit") : tr("submit");
+      }
+
+      function showFatal() {
+        state.setupRequired = false;
+        el.loading.hidden = true;
+        el.form.hidden = true;
+        el.heading.textContent = tr("heading");
+        el.subtitle.textContent = tr("loadFailed");
+        el.hint.textContent = tr("retry");
+        el.hint.hidden = false;
+        el.hint.style.cursor = "pointer";
+        el.hint.style.textDecoration = "underline";
+        el.hint.onclick = function () { window.location.reload(); };
+        applyTexts();
+        el.subtitle.textContent = tr("loadFailed");
+      }
+
+      function renderForm(session) {
+        state.setupRequired = !!session.setup_required;
+        state.turnstileEnabled = !!session.turnstile_enabled && !!session.turnstile_site_key;
+        state.turnstileSiteKey = session.turnstile_site_key || null;
+        el.loading.hidden = true;
+        el.form.hidden = false;
+        el.setupTokenField.hidden = !state.setupRequired;
+        el.confirmField.hidden = !state.setupRequired;
+        el.password.setAttribute("autocomplete", state.setupRequired ? "new-password" : "current-password");
+        el.turnstile.hidden = !state.turnstileEnabled;
+        if (state.setupRequired) {
+          el.hint.textContent = lang === "zh"
+            ? "初始化令牌已输出在服务端启动日志中，仅可使用一次。"
+            : "The one-time setup token is printed in the server startup log.";
+          el.hint.hidden = false;
+        }
+        applyTexts();
+        if (state.turnstileEnabled) {
+          loadTurnstile(state.turnstileSiteKey);
+        }
+        el.username.focus();
+      }
+
+      function loadTurnstile(siteKey) {
+        if (window.turnstile && typeof window.turnstile.render === "function") {
+          renderWidget(siteKey);
+          return;
+        }
+        var script = document.createElement("script");
+        script.src = TURNSTILE_SCRIPT;
+        script.async = true;
+        script.defer = true;
+        script.onload = function () { renderWidget(siteKey); };
+        script.onerror = function () { showError("turnstileLoadFailed"); };
+        document.head.appendChild(script);
+      }
+
+      function renderWidget(siteKey) {
+        if (!window.turnstile || state.turnstileWidget !== null) {
+          return;
+        }
+        try {
+          var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          state.turnstileWidget = window.turnstile.render(el.turnstile, {
+            sitekey: siteKey,
+            theme: dark ? "dark" : "light",
+            action: state.setupRequired ? "setup" : "login",
+            callback: function (token) {
+              state.turnstileToken = token || "";
+              clearError();
+            },
+            "expired-callback": function () { state.turnstileToken = ""; },
+            "error-callback": function () {
+              state.turnstileToken = "";
+              showError("turnstileFailed");
+            }
+          });
+        } catch (err) {
+          showError("turnstileLoadFailed");
+        }
+      }
+
+      function resetTurnstile() {
+        state.turnstileToken = "";
+        if (window.turnstile && state.turnstileWidget !== null) {
+          try { window.turnstile.reset(state.turnstileWidget); } catch (err) { /* noop */ }
+        }
+      }
+
+      function requestJson(url, options) {
+        return fetch(url, Object.assign({
+          credentials: "same-origin",
+          headers: { "Accept": "application/json", "Content-Type": "application/json" }
+        }, options)).then(function (response) {
+          return response.json().catch(function () { return {}; }).then(function (data) {
+            return { response: response, data: data };
+          });
+        });
+      }
+
+      function loadSession() {
+        el.loading.hidden = false;
+        el.form.hidden = true;
+        return requestJson("/api/auth/session", { method: "GET", headers: { "Accept": "application/json" } })
+          .then(function (result) {
+            if (!result.response.ok) {
+              throw new Error("session");
+            }
+            if (result.data && result.data.authenticated) {
+              window.location.replace("/console/");
+              return;
+            }
+            renderForm(result.data || {});
+          })
+          .catch(function () { showFatal(); });
+      }
+
+      function handleFailure(result) {
+        var status = result.response.status;
+        var detail = result.data && typeof result.data.detail === "string" ? result.data.detail : "";
+        resetTurnstile();
+        if (status === 409 && detail.indexOf("administrator account") !== -1) {
+          window.location.reload();
+          return;
+        }
+        if (status === 429) {
+          var retry = parseInt(result.response.headers.get("Retry-After") || "", 10);
+          if (isFinite(retry) && retry > 0) {
+            showError("tooMany", { seconds: retry });
+          } else {
+            showError("tooManyGeneric");
+          }
+          return;
+        }
+        if (detail.indexOf("verification") !== -1) {
+          showError("turnstileFailed");
+          return;
+        }
+        if (detail.indexOf("setup token") !== -1) {
+          showError("invalidSetupToken");
+          return;
+        }
+        if (status === 401 || detail.indexOf("credentials") !== -1) {
+          showError("invalidCredentials");
+          return;
+        }
+        showError("failed");
+      }
+
+      el.form.addEventListener("submit", function (event) {
+        event.preventDefault();
+        if (state.pending) { return; }
+        clearError();
+
+        var setup = state.setupRequired;
+        var username = el.username.value.trim();
+        var password = el.password.value;
+        var setupToken = el.setupToken.value.trim();
+        var confirm = el.confirmPassword.value;
+
+        if ((setup && !setupToken) || !username || !password) {
+          showError("missingFields");
+          return;
+        }
+        if (setup && password.length < 8) {
+          showError("passwordShort");
+          return;
+        }
+        if (setup && password !== confirm) {
+          showError("passwordMismatch");
+          return;
+        }
+        if (state.turnstileEnabled && !state.turnstileToken) {
+          showError("turnstileRequired");
+          return;
+        }
+
+        var url = setup ? "/api/auth/setup" : "/api/auth/login";
+        var payload = setup
+          ? {
+              setup_token: setupToken,
+              username: username,
+              password: password,
+              turnstile_token: state.turnstileToken || null
+            }
+          : {
+              username: username,
+              password: password,
+              turnstile_token: state.turnstileToken || null
+            };
+
+        setPending(true);
+        requestJson(url, { method: "POST", body: JSON.stringify(payload) })
+          .then(function (result) {
+            if (result.response.ok && result.data && result.data.authenticated) {
+              window.location.replace("/console/");
+              return;
+            }
+            setPending(false);
+            handleFailure(result);
+          })
+          .catch(function () {
+            setPending(false);
+            resetTurnstile();
+            showError("loadFailed");
+          });
+      });
+
+      el.langToggle.addEventListener("click", function () {
+        lang = lang === "zh" ? "en" : "zh";
+        applyTexts();
+        if (state.setupRequired) {
+          el.hint.textContent = lang === "zh"
+            ? "初始化令牌已输出在服务端启动日志中，仅可使用一次。"
+            : "The one-time setup token is printed in the server startup log.";
+        }
+      });
+
+      applyTexts();
+      loadSession();
+    })();
+  </script>
+</body>
+</html>

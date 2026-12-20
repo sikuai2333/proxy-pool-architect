@@ -14,6 +14,7 @@ import yaml
 from app.models.proxy import ProxyEndpoint
 from app.models.url_import import ProxyListFileType, SubscriptionDetectedFormat
 from app.utils.proxy_url import ProxyUrlParseError, parse_proxy_url
+from app.utils.safe_fetch import is_private_host_literal
 
 _IPV4 = r"(?:\d{1,3}\.){3}\d{1,3}"
 _HOSTNAME = r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}"
@@ -235,6 +236,16 @@ def parse_subscription_content(
 
     if file_type in {"http", "https", "socks4", "socks5", "all"}:
         default_scheme = _default_scheme(file_type)
+        # API-style sources (geonode and friends) return one JSON document
+        # rather than one line per proxy. Handle them the same way the plain
+        # list parser does, otherwise importing such a URL stores nothing.
+        json_candidates = _extract_json_document_candidates(content, default_scheme)
+        if json_candidates is not None:
+            return _entries_from_candidates(
+                json_candidates,
+                source=source,
+                detected_format="plain_text",
+            )
         return _parse_uri_subscription_text(
             content,
             source=source,
@@ -394,20 +405,19 @@ def _build_public_proxy(candidate: str, *, source: str) -> ProxyEndpoint | None:
 
 
 def _is_public_host(host: str) -> bool:
+    normalized = host.strip().strip("[]")
     try:
-        address = ip_address(host.strip("[]"))
+        address = ip_address(normalized)
     except ValueError:
-        # Not an IP literal. A dotted-quad lookalike such as 999.1.1.1 is junk.
-        return not re.fullmatch(r"[\d.]+", host) and host.casefold() != "localhost"
-    return not (
-        address.is_private
-        and not _is_documentation_address(str(address))
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_unspecified
-        or str(address).startswith("0.")
-    )
+        # Not an IP literal. A dotted-quad lookalike such as 999.1.1.1 is junk,
+        # and local-only names (localhost, *.local, *.internal, trailing-dot
+        # variants) must never become pool proxies.
+        if re.fullmatch(r"[\d.]+", normalized):
+            return False
+        return not is_private_host_literal(normalized)
+    if _is_documentation_address(str(address)):
+        return True
+    return not is_private_host_literal(str(address))
 
 
 def _is_documentation_address(address: str) -> bool:
@@ -490,11 +500,16 @@ def _parse_clash_node(node: dict[object, object], *, source: str) -> ParsedSubsc
 
         try:
             parsed_port = int(str(port))
-            proxy = parse_proxy_url(
-                f"{node_type}://{credential_prefix}{server}:{parsed_port}",
-                source=source,
-            )
-        except (ValueError, ProxyUrlParseError):
+        except (TypeError, ValueError):
+            return None
+        server_text = str(server).strip()
+        if ":" in server_text and not server_text.startswith("["):
+            server_text = f"[{server_text}]"
+        proxy = _build_public_proxy(
+            f"{node_type}://{credential_prefix}{server_text}:{parsed_port}",
+            source=source,
+        )
+        if proxy is None:
             return None
         return ParsedSubscriptionEntry(protocol=node_type, connection_mode="direct", proxy=proxy)
 
@@ -507,6 +522,37 @@ def _parse_clash_node(node: dict[object, object], *, source: str) -> ParsedSubsc
     if node_type:
         return ParsedSubscriptionEntry(protocol=node_type, connection_mode="unsupported")
     return None
+
+
+def _entries_from_candidates(
+    candidates: list[str | None],
+    *,
+    source: str,
+    detected_format: SubscriptionDetectedFormat,
+) -> SubscriptionParseResult:
+    entries: list[ParsedSubscriptionEntry] = []
+    invalid_count = 0
+    for candidate in candidates:
+        if candidate is None:
+            invalid_count += 1
+            continue
+        proxy = _build_public_proxy(candidate, source=source)
+        if proxy is None:
+            invalid_count += 1
+            continue
+        entries.append(
+            ParsedSubscriptionEntry(
+                protocol=proxy.scheme,
+                connection_mode="direct",
+                proxy=proxy,
+            )
+        )
+    return SubscriptionParseResult(
+        detected_format=detected_format,
+        entries=entries,
+        fetched_count=len(candidates),
+        invalid_count=invalid_count,
+    )
 
 
 def _parse_uri_subscription_text(
@@ -564,9 +610,10 @@ def _parse_subscription_line(
     parsed = urlparse(line)
     scheme = parsed.scheme.casefold()
     if scheme in _DIRECT_SCHEMES:
-        try:
-            proxy = parse_proxy_url(line, source=source)
-        except ProxyUrlParseError:
+        # Credentials containing "@" defeat the regex extractor above, so the
+        # line falls through to here; it still must pass the public-host filter.
+        proxy = _build_public_proxy(line, source=source)
+        if proxy is None:
             return None
         return ParsedSubscriptionEntry(protocol=proxy.scheme, connection_mode="direct", proxy=proxy)
 

@@ -12,6 +12,7 @@ from app.models.proxy import ProxyEndpoint
 from app.services.url_import_service import ProxyUrlImportService
 from app.storage.sqlite_store import SQLiteStore
 from app.utils.time import utc_now_iso
+from tests.helpers import admin_client
 
 
 def make_proxy(
@@ -44,7 +45,7 @@ def make_client() -> tuple[TestClient, SQLiteStore]:
     app = create_app()
     store = SQLiteStore(tempfile.mktemp(suffix=".db"))
     app.state.store = store
-    return TestClient(app), store
+    return admin_client(app), store
 
 
 def restore_settings(snapshot) -> None:

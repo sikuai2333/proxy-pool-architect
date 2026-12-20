@@ -77,6 +77,11 @@ class ReportProxyResponse(BaseModel):
     fail_count: int
 
 
+class ProxyFilterOptionsResponse(BaseModel):
+    countries: list[str] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
+
+
 class DeleteProxyResponse(BaseModel):
     proxy_id: str
     deleted: bool

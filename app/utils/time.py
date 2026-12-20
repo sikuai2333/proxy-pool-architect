@@ -5,6 +5,10 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def utc_today() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
 def utc_plus_seconds_iso(seconds: int) -> str:
     return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
 

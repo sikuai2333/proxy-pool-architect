@@ -11,6 +11,7 @@ from app.models.url_import import ProxyListFileType
 from app.providers.base import ProxyProvider
 from app.providers.clash_subscription_provider import ClashSubscriptionProvider
 from app.providers.core_adapter_provider import CoreAdapterProvider
+from app.providers.naming import derive_source_name
 from app.providers.static_provider import StaticProvider
 from app.providers.tor_provider import TorProvider
 from app.providers.url_list_provider import UrlListProvider
@@ -46,14 +47,17 @@ def _build_provider(spec: ProviderSpec, settings: Settings) -> ProxyProvider:
         return StaticProvider(
             proxies=_string_list(options.get("proxies")),
             enabled=spec.enabled,
+            name=str(options.get("name", "static")),
         )
     if provider_type in {"url_list", "url_lists"}:
         file_type = str(options.get("file_type", "all")).lower()
         if file_type not in {"http", "https", "socks4", "socks5", "all"}:
             raise ProviderConfigError(f"unsupported url_list file_type: {file_type}")
+        urls = _string_list(options.get("urls"))
+        default_name = derive_source_name(urls[0]) if urls else "url_lists"
         return UrlListProvider(
-            urls=_string_list(options.get("urls")),
-            name=str(options.get("name", "url_lists")),
+            urls=urls,
+            name=str(options.get("name", default_name)),
             enabled=spec.enabled,
             timeout_seconds=float(
                 options.get("timeout_seconds", settings.provider_url_timeout_seconds)
@@ -63,6 +67,7 @@ def _build_provider(spec: ProviderSpec, settings: Settings) -> ProxyProvider:
             file_type=cast(ProxyListFileType, file_type),
             max_bytes=settings.provider_url_max_bytes,
             max_proxies=settings.provider_source_max_proxies,
+            block_private=settings.safe_block_private_networks,
         )
     if provider_type in {
         "clash",
@@ -72,20 +77,26 @@ def _build_provider(spec: ProviderSpec, settings: Settings) -> ProxyProvider:
         "xray_subscription",
         "universal_subscription",
     }:
+        urls = _string_list(options.get("urls"))
+        default_name = derive_source_name(urls[0]) if urls else "clash_subscription"
         return ClashSubscriptionProvider(
-            urls=_string_list(options.get("urls")),
+            urls=urls,
             files=_string_list(options.get("files")),
             enabled=spec.enabled,
             timeout_seconds=float(
                 options.get("timeout_seconds", settings.provider_url_timeout_seconds)
             ),
             concurrency=int(options.get("concurrency", settings.provider_url_concurrency)),
+            name=str(options.get("name", default_name)),
+            max_bytes=settings.provider_url_max_bytes,
+            block_private=settings.safe_block_private_networks,
         )
     if provider_type == "tor":
         return TorProvider(
             socks_host=str(options.get("socks_host", "127.0.0.1")),
             socks_port=int(options.get("socks_port", 9050)),
             enabled=spec.enabled,
+            name=str(options.get("name", "tor")),
         )
     if provider_type in {
         "core_adapter",

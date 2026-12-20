@@ -3,14 +3,29 @@ services:
     build: .
     container_name: proxy-pool
     restart: unless-stopped
+    # Loopback by default: put Caddy or another TLS reverse proxy in front
+    # (see compose.caddy.yaml), or set PROXY_POOL_BIND_ADDRESS=0.0.0.0 to
+    # expose the port to your LAN explicitly.
     ports:
-      - "8000:8000"
+      - "${PROXY_POOL_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8000}:8000"
     volumes:
       - ./config:/app/config:ro
-      - ./data:/app/data
+      # Named volume inherits the unprivileged UID 10001 ownership from the
+      # image. If you prefer ./data:/app/data, chown it to 10001:10001 first.
+      - proxy-pool-data:/app/data
     env_file:
       - path: .env
         required: false
+    # Hardened runtime: no privilege escalation, no Linux capabilities, read-only
+    # root filesystem (SQLite lives on the data volume, temp files in tmpfs).
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
     # N3540 / 4 GB NAS: keep the container from starving everything else.
     mem_limit: 512m
     cpus: 2.0
@@ -20,8 +35,11 @@ services:
         max-size: "10m"
         max-file: "3"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=4)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 15s
+
+volumes:
+  proxy-pool-data:

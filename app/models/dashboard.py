@@ -110,7 +110,7 @@ class DashboardSettings(BaseModel):
     # into a flood of requests or a busy loop.
     fetch_interval_seconds: int = Field(ge=60, le=604800)
     validate_interval_seconds: int = Field(ge=30, le=604800)
-    validate_timeout_seconds: float = Field(gt=0, le=120)
+    validate_timeout_seconds: float = Field(ge=1, le=120)
     validate_concurrency: int = Field(ge=1, le=500)
     min_elite_score: int = Field(ge=0, le=100)
     cooldown_seconds: int = Field(ge=1, le=2592000)

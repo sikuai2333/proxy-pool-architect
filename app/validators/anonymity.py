@@ -1,6 +1,7 @@
 import json
 import re
 from collections.abc import Iterable
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from time import perf_counter
 from typing import Any
 
@@ -38,6 +39,37 @@ PROXY_REVEAL_HEADER_NAMES = {
 }
 LEAK_HEADER_NAMES = CLIENT_IP_HEADER_NAMES | {"via"}
 _IP_SPLIT_RE = re.compile(r"[,\s]+")
+# Token-level patterns with boundary checks: a plain substring test would let
+# 203.0.113.5 match inside 203.0.113.50.
+_IPV4_TOKEN_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+_IPV6_TOKEN_RE = re.compile(
+    r"(?<![0-9A-Fa-f:])\[?([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})\]?(?![0-9A-Fa-f:])"
+)
+
+IPAddress = IPv4Address | IPv6Address
+
+
+def _normalize_address(value: str) -> IPAddress | None:
+    try:
+        address = ip_address(value.strip().strip("[]"))
+    except ValueError:
+        return None
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
+def _extract_addresses(text: str) -> set[IPAddress]:
+    found: set[IPAddress] = set()
+    for match in _IPV4_TOKEN_RE.finditer(text):
+        address = _normalize_address(match.group(0))
+        if address is not None:
+            found.add(address)
+    for match in _IPV6_TOKEN_RE.finditer(text):
+        address = _normalize_address(match.group(1))
+        if address is not None:
+            found.add(address)
+    return found
 
 
 class AnonymityValidator(ProxyValidator):
@@ -136,7 +168,17 @@ class AnonymityValidator(ProxyValidator):
             # Not the echo endpoint's JSON: the proxy answered with its own page.
             return None
 
-        if any(ip in body for ip in self._original_ips):
+        known_addresses: set[IPAddress] = set()
+        unparseable_originals: set[str] = set()
+        for ip in self._original_ips:
+            normalized = _normalize_address(ip)
+            if normalized is None:
+                unparseable_originals.add(ip)
+            else:
+                known_addresses.add(normalized)
+        if known_addresses and _extract_addresses(body) & known_addresses:
+            return "transparent"
+        if unparseable_originals and any(ip in body for ip in unparseable_originals):
             return "transparent"
 
         header_names = {str(name).lower() for name in payload["headers"]}

@@ -1,117 +1,95 @@
-import { useEffect, useState } from "react";
+import { ReloadOutlined } from "@ant-design/icons";
+import { useQuery } from "@tanstack/react-query";
+import { Alert, Button, Card, Space, Switch, Table, Tag, Typography } from "antd";
+import type { ColumnsType } from "antd/es/table";
+import { useState } from "react";
 
-import { EmptyState } from "../components/common/EmptyState";
-import { ErrorState } from "../components/common/ErrorState";
-import { LoadingState } from "../components/common/LoadingState";
-import { PaginationControls } from "../components/common/PaginationControls";
-import { EventLogTable } from "../components/logs/EventLogTable";
+import { fetchEvents } from "../api/endpoints";
+import { PageHeader } from "../components/PageHeader";
 import { useI18n } from "../i18n";
-import { dashboardApi, dashboardDataMode } from "../lib/api-client";
-import type { EventLogEntry, PaginatedResponse } from "../types";
-
-const PAGE_SIZE = 20;
-
-function buildListMessage(
-  response: PaginatedResponse<EventLogEntry> | null,
-  formatNumber: (value: number) => string,
-  t: ReturnType<typeof useI18n>["t"]
-) {
-  if (!response || response.total === 0) {
-    return t("logs.emptyMessage");
-  }
-
-  const start = response.offset + 1;
-  const end = response.offset + response.items.length;
-  return t("common.listRange", {
-    start: formatNumber(start),
-    end: formatNumber(end),
-    total: formatNumber(response.total)
-  });
-}
+import type { EventLogEntry } from "../types";
 
 export function LogsPage() {
-  const { t, language, formatNumber } = useI18n();
-  const [data, setData] = useState<PaginatedResponse<EventLogEntry> | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { t, formatNumber, formatDateTime } = useI18n();
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [autoRefresh, setAutoRefresh] = useState(true);
 
-  useEffect(() => {
-    let cancelled = false;
+  const query = useQuery({
+    queryKey: ["events", page, pageSize],
+    queryFn: () => fetchEvents(pageSize, (page - 1) * pageSize),
+    refetchInterval: autoRefresh ? 5000 : false,
+    placeholderData: (previous) => previous
+  });
 
-    async function load() {
-      setLoading(true);
-      setError(null);
-
-      try {
-        const events = await dashboardApi.listEvents(PAGE_SIZE, (page - 1) * PAGE_SIZE);
-        if (!cancelled) {
-          if (events.items.length === 0 && events.total > 0 && page > 1) {
-            setPage((current) => Math.max(1, current - 1));
-            return;
-          }
-          setData(events);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : t("logs.loadError"));
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    }
-
-    void load();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [language, page]);
-
-  if (loading) {
-    return <LoadingState label={t("logs.loading")} />;
-  }
-
-  if (error) {
-    return <ErrorState message={error} />;
-  }
-
-  if (!data || data.items.length === 0) {
-    return <EmptyState title={t("logs.emptyTitle")} message={t("logs.emptyMessage")} />;
-  }
-
-  const totalPages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+  const columns: ColumnsType<EventLogEntry> = [
+    {
+      title: t("logs.level"),
+      dataIndex: "level",
+      key: "level",
+      width: 100,
+      render: (level: EventLogEntry["level"]) => (
+        <Tag color={level === "error" ? "error" : level === "warning" ? "warning" : "default"}>{level}</Tag>
+      )
+    },
+    {
+      title: t("logs.time"),
+      dataIndex: "created_at",
+      key: "created_at",
+      width: 170,
+      render: (value: string) => formatDateTime(value)
+    },
+    { title: t("logs.type"), dataIndex: "type", key: "type", width: 220, render: (value: string) => <span className="app-mono">{value}</span> },
+    { title: t("logs.message"), dataIndex: "message", key: "message" }
+  ];
 
   return (
-    <div className="section-page">
-      <section className="panel panel-note">
-        <h2>{t("logs.operationalEvents")}</h2>
-        <p>
-          {dashboardDataMode === "live"
-            ? t("logs.liveNote")
-            : t("logs.mockNote")}
-        </p>
-      </section>
+    <div className="app-section-stack">
+      <PageHeader title={t("logs.title")} description={t("logs.description")} />
 
-      <section className="panel">
-        <div className="panel-header">
-          <div>
-            <h2>{t("logs.recentEvents")}</h2>
-            <p>{buildListMessage(data, formatNumber, t)}</p>
-          </div>
-          <PaginationControls
-            ariaLabel={t("logs.paginationLabel")}
-            page={page}
-            totalPages={totalPages}
-            disabled={loading}
-            onPrevious={() => setPage((current) => Math.max(1, current - 1))}
-            onNext={() => setPage((current) => Math.min(totalPages, current + 1))}
-          />
-        </div>
-        <EventLogTable items={data.items} />
-      </section>
+      <Card size="small">
+        <Space wrap>
+          <Button icon={<ReloadOutlined />} loading={query.isFetching} onClick={() => void query.refetch()}>
+            {t("common.refresh")}
+          </Button>
+          <Space>
+            <Switch size="small" checked={autoRefresh} onChange={setAutoRefresh} />
+            <Typography.Text>{t("logs.autoRefresh")}</Typography.Text>
+          </Space>
+        </Space>
+      </Card>
+
+      {query.isError ? (
+        <Alert
+          type="error"
+          showIcon
+          message={t("logs.loadError")}
+          action={<Button size="small" onClick={() => void query.refetch()}>{t("common.retry")}</Button>}
+        />
+      ) : null}
+
+      <Card size="small" styles={{ body: { padding: 0 } }}>
+        <Table<EventLogEntry>
+          rowKey="id"
+          size="middle"
+          loading={query.isLoading}
+          columns={columns}
+          dataSource={query.data?.items ?? []}
+          locale={{ emptyText: t("logs.empty") }}
+          scroll={{ x: 760 }}
+          pagination={{
+            current: page,
+            pageSize,
+            total: query.data?.total ?? 0,
+            showSizeChanger: true,
+            showTotal: (total) => t("common.totalItems", { total: formatNumber(total) }),
+            onChange: (nextPage, nextSize) => {
+              setPage(nextSize !== pageSize ? 1 : nextPage);
+              setPageSize(nextSize);
+            }
+          }}
+        />
+      </Card>
     </div>
   );
 }

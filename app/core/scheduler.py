@@ -9,10 +9,13 @@ from loguru import logger
 from app.core.config import Settings
 from app.models.dashboard import ValidationJob
 from app.providers.manager import ProviderManager
+from app.services.cleanup_service import CleanupService, load_cleanup_settings
 from app.services.cooldown_service import CooldownService
 from app.services.fetch_service import FetchService
 from app.services.geo_service import GeoResolver
 from app.services.runtime_activity_service import RuntimeActivityService
+from app.services.source_health_service import SourceHealthService
+from app.services.source_service import load_dynamic_providers
 from app.services.validate_service import ValidateService
 from app.storage.sqlite_store import SQLiteStore
 from app.utils.time import utc_now_iso
@@ -134,7 +137,10 @@ class SchedulerService:
         )
         logger.info("Fetch job started")
         try:
-            provider_manager = ProviderManager.from_settings(self._settings)
+            dynamic_providers = await load_dynamic_providers(self._store, self._settings)
+            provider_manager = ProviderManager.from_settings(
+                self._settings, extra_providers=dynamic_providers
+            )
             service = FetchService(
                 provider_manager,
                 self._store,
@@ -154,6 +160,23 @@ class SchedulerService:
             report.provider_results,
             report.fetched_at,
         )
+        try:
+            health_service = SourceHealthService(self._store, self._settings)
+            await health_service.record_fetch_results(
+                report.provider_results, report.fetched_at
+            )
+            auto_disabled = await health_service.evaluate_auto_disable()
+            if auto_disabled:
+                self._runtime_activity.record_event(
+                    "source_auto_disabled",
+                    "warning",
+                    "Auto-disabled unhealthy source(s): " + ", ".join(auto_disabled),
+                    created_at=report.fetched_at,
+                )
+        except Exception as exc:
+            logger.opt(exception=exc).warning(
+                "Source health update failed: {}", exc.__class__.__name__
+            )
         self._runtime_activity.record_event(
             "fetch_finished",
             "info",
@@ -248,6 +271,19 @@ class SchedulerService:
             ).isoformat()
             purged = await self._store.purge_dead(dead_before)
             await self._store.purge_expired_kv()
+
+            health_service = SourceHealthService(self._store, self._settings)
+            await health_service.record_validation_outcomes(outcomes)
+            auto_disabled = await health_service.evaluate_auto_disable()
+            if auto_disabled:
+                self._runtime_activity.record_event(
+                    "source_auto_disabled",
+                    "warning",
+                    "Auto-disabled unhealthy source(s): " + ", ".join(auto_disabled),
+                )
+            cleanup_policy = await load_cleanup_settings(self._store, self._settings)
+            cleaned = await CleanupService(self._store, cleanup_policy).run()
+            cleanup_removed = cleaned.total_removed
         except Exception as exc:
             finished_at = utc_now_iso()
             failed_job = ValidationJob(
@@ -308,12 +344,13 @@ class SchedulerService:
         )
         logger.info(
             "Validate job finished: released={} validated={} revalidated={} ok={} "
-            "purged_dead={} duration_ms={}",
+            "purged_dead={} cleaned={} duration_ms={}",
             len(released),
             len(outcomes),
             len(stale),
             success_count,
             purged,
+            cleanup_removed,
             self._elapsed_ms(started_at),
         )
         return finished_job

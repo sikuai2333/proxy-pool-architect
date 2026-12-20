@@ -18,13 +18,20 @@ class Settings(BaseSettings):
     app_env: str = "dev"
     app_host: str = "0.0.0.0"
     app_port: int = 8000
-    auth_enabled: bool = False
+    auth_enabled: bool = False  # legacy flag; admin login is now always required
     auth_admin_username: str = ""
     auth_admin_password: str = ""
     auth_session_ttl_seconds: int = Field(default=43200, ge=60)
-    auth_session_cookie_name: str = "proxy_pool_session"
+    auth_session_cookie_name: str = "admin_session"
     auth_session_secure: bool = False
     auth_session_samesite: Literal["lax", "strict", "none"] = "lax"
+    # Cloudflare Turnstile human verification on the login / setup page.
+    turnstile_enabled: bool = False
+    turnstile_site_key: str = ""
+    turnstile_secret_key: str = ""
+    turnstile_verify_url: str = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+    turnstile_timeout_seconds: float = Field(default=5.0, ge=1, le=30)
+    turnstile_expected_hostname: str | None = None
     cors_allowed_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
@@ -54,8 +61,8 @@ class Settings(BaseSettings):
     geo_enabled: bool = False
     geo_file: str = "config/geo.csv"
 
-    validate_concurrency: int = Field(default=100, ge=1)
-    validate_timeout_seconds: float = Field(default=10.0, gt=0)
+    validate_concurrency: int = Field(default=100, ge=1, le=500)
+    validate_timeout_seconds: float = Field(default=10.0, ge=1, le=120)
     test_url: str = "https://httpbin.org/ip"
     # Marker the genuine TEST_URL response always contains; guards against
     # proxies that answer 200 with their own page. Empty string disables it.
@@ -69,8 +76,8 @@ class Settings(BaseSettings):
     validator_ip_echo_url: str = "http://httpbin.org/ip"
     revalidate_interval_seconds: int = Field(default=1800, ge=60)
     dead_retention_seconds: int = Field(default=86400, ge=60)
-    min_elite_score: int = 80
-    cooldown_seconds: int = Field(default=1800, ge=1)
+    min_elite_score: int = Field(default=80, ge=0, le=100)
+    cooldown_seconds: int = Field(default=1800, ge=1, le=2592000)
     session_affinity_ttl_seconds: int = Field(default=3600, ge=1)
 
     gateway_enabled: bool = False
@@ -79,11 +86,30 @@ class Settings(BaseSettings):
     gateway_default_country: str | None = None
     gateway_default_scheme: str | None = None
     gateway_default_strategy: str = "best"
+    # Refuse CONNECT targets that are literal private/loopback/local hostnames.
+    gateway_block_private_targets: bool = True
+    # Optional Basic auth for the gateway (both empty = open on gateway_host).
+    gateway_username: str = ""
+    gateway_password: str = ""
 
     scheduler_enabled: bool = False
-    fetch_interval_seconds: int = Field(default=1800, ge=1)
-    validate_interval_seconds: int = Field(default=600, ge=1)
+    fetch_interval_seconds: int = Field(default=1800, ge=60, le=604800)
+    validate_interval_seconds: int = Field(default=600, ge=30, le=604800)
     validate_batch_size: int = Field(default=300, ge=1)
+
+    # Source health: auto-disable dashboard-managed sources that keep failing.
+    source_auto_disable_enabled: bool = True
+    source_max_consecutive_failures: int = Field(default=5, ge=1, le=1000)
+    source_zero_valid_min_attempts: int = Field(default=50, ge=1, le=1_000_000)
+
+    # Proxy-library cleanup policy defaults (overridable at runtime).
+    cleanup_enabled: bool = True
+    cleanup_source_retention_limit: int = Field(default=5000, ge=0, le=1_000_000)
+    cleanup_low_score_threshold: int = Field(default=10, ge=-100, le=100)
+    cleanup_low_score_max_age_seconds: int = Field(default=259200, ge=60, le=31_536_000)
+    cleanup_stale_raw_max_age_seconds: int = Field(default=604800, ge=60, le=31_536_000)
+    cleanup_dedupe_endpoints: bool = True
+
     metrics_enabled: bool = True
     safe_authorized_targets_only: bool = True
     safe_block_private_networks: bool = True
@@ -122,12 +148,12 @@ class Settings(BaseSettings):
         return values
 
     @model_validator(mode="after")
-    def _validate_auth_settings(self) -> "Settings":
-        if self.auth_enabled and (
-            not self.auth_admin_username.strip() or not self.auth_admin_password.strip()
+    def _validate_turnstile_settings(self) -> "Settings":
+        if self.turnstile_enabled and (
+            not self.turnstile_site_key.strip() or not self.turnstile_secret_key.strip()
         ):
             raise ValueError(
-                "AUTH_ENABLED requires both AUTH_ADMIN_USERNAME and AUTH_ADMIN_PASSWORD"
+                "TURNSTILE_ENABLED requires both TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY"
             )
         return self
 

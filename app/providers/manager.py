@@ -1,33 +1,14 @@
 import asyncio
-from urllib.parse import urlparse
 
 from app.core.config import Settings
 from app.models.provider import ProviderFetchResult
 from app.models.proxy import ProxyEndpoint
 from app.providers.base import ProxyProvider
 from app.providers.config_loader import build_providers_from_specs, load_provider_specs
+from app.providers.naming import derive_source_name, ensure_unique_names
 from app.providers.source_catalog import build_catalog_providers
 from app.providers.static_provider import StaticProvider
 from app.providers.url_list_provider import UrlListProvider
-
-
-def _derive_source_name(url: str) -> str:
-    """Derive a short provider name from a proxy list URL."""
-    parsed = urlparse(url)
-    host = parsed.hostname or "unknown"
-    path = parsed.path.strip("/")
-
-    # GitHub raw URLs: raw.githubusercontent.com/user/repo/branch/file.txt
-    if host == "raw.githubusercontent.com":
-        parts = path.split("/")
-        if len(parts) >= 4:
-            user = parts[0]
-            repo = parts[1]
-            filename = parts[-1].replace(".txt", "")
-            return f"{user}/{repo}/{filename}".lower()
-
-    # Fallback: use host
-    return host.replace(".", "-")
 
 
 class ProviderManager:
@@ -36,13 +17,22 @@ class ProviderManager:
         self._concurrency = max(concurrency, 1)
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> "ProviderManager":
+    def from_settings(
+        cls,
+        settings: Settings,
+        extra_providers: list[ProxyProvider] | None = None,
+    ) -> "ProviderManager":
         provider_specs = load_provider_specs(settings.provider_config_file)
         catalog_providers = build_catalog_providers(settings)
+        extra = list(extra_providers or [])
         if provider_specs:
             return cls(
-                _unique_by_name(
-                    [*build_providers_from_specs(provider_specs, settings), *catalog_providers]
+                ensure_unique_names(
+                    [
+                        *build_providers_from_specs(provider_specs, settings),
+                        *catalog_providers,
+                        *extra,
+                    ]
                 ),
                 concurrency=settings.provider_url_concurrency,
             )
@@ -54,26 +44,31 @@ class ProviderManager:
             ),
         ]
 
-        # Each URL becomes its own named provider for granular tracking
+        # Each URL becomes its own named provider for granular tracking.
         if settings.provider_url_lists_enabled and settings.provider_url_list_urls:
+            seen_urls: set[str] = set()
             for url in settings.provider_url_list_urls:
-                name = _derive_source_name(url)
+                if url in seen_urls:
+                    continue
+                seen_urls.add(url)
                 providers.append(
                     UrlListProvider(
                         urls=[url],
-                        name=name,
+                        name=derive_source_name(url),
                         enabled=True,
                         timeout_seconds=settings.provider_url_timeout_seconds,
                         concurrency=settings.provider_url_concurrency,
                         github_mirrors=settings.github_mirrors or None,
                         max_bytes=settings.provider_url_max_bytes,
                         max_proxies=settings.provider_source_max_proxies,
+                        block_private=settings.safe_block_private_networks,
                     )
                 )
 
         providers.extend(catalog_providers)
+        providers.extend(extra)
         return cls(
-            providers=_unique_by_name(providers),
+            providers=ensure_unique_names(providers),
             concurrency=settings.provider_url_concurrency,
         )
 
@@ -127,15 +122,3 @@ class ProviderManager:
             proxies.extend(fetched)
             results.append(result)
         return proxies, results
-
-
-def _unique_by_name(providers: list[ProxyProvider]) -> list[ProxyProvider]:
-    """Drop later providers that reuse a name; names key the per-source stats."""
-    seen: set[str] = set()
-    unique: list[ProxyProvider] = []
-    for provider in providers:
-        if provider.name in seen:
-            continue
-        seen.add(provider.name)
-        unique.append(provider)
-    return unique
