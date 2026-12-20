@@ -334,6 +334,7 @@ class SchedulerService:
                 min_elite_score=self._settings.min_elite_score,
                 cooldown_seconds=self._settings.cooldown_seconds,
                 governor=self._performance_governor,
+                validation_timeout_seconds=self._settings.validate_timeout_seconds,
             )
             released = await CooldownService(self._store).release_expired(limit=batch_size)
 

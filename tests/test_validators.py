@@ -3,6 +3,7 @@ import asyncio
 import httpx
 
 from app.models.proxy import ProxyEndpoint
+from app.models.validation import ValidationResult
 from app.services.validate_service import ValidateService
 from app.storage.sqlite_store import SQLiteStore
 from app.validators.anonymity import AnonymityValidator
@@ -295,5 +296,57 @@ def test_validate_proxies_persists_whole_batch_in_one_pass() -> None:
         assert await store.list_proxies("raw") == []
         stored_ids = {stored.id for stored in await store.list_proxies("cooldown")}
         assert stored_ids == {proxy.id for proxy in proxies}
+
+    asyncio.run(run())
+
+
+def test_validate_service_shares_one_timeout_budget_across_probes() -> None:
+    async def run() -> None:
+        store = SQLiteStore(":memory:")
+        proxy = await store.add_proxy("raw", make_proxy())
+        seen: dict[str, float | None] = {}
+
+        class FakeProtocolValidator:
+            async def validate(self, proxy: ProxyEndpoint) -> ValidationResult:
+                return ValidationResult(validator="protocol", ok=True)
+
+        class SlowConnectivityValidator:
+            async def validate(self, proxy: ProxyEndpoint) -> ValidationResult:
+                await asyncio.sleep(0.15)
+                return ValidationResult(
+                    validator="connectivity",
+                    ok=True,
+                    latency_ms=150,
+                    status_code=200,
+                )
+
+        class RecordingAnonymityValidator:
+            async def validate(
+                self,
+                proxy: ProxyEndpoint,
+                timeout_seconds: float | None = None,
+            ) -> ValidationResult:
+                seen["timeout"] = timeout_seconds
+                return ValidationResult(
+                    validator="anonymity",
+                    ok=True,
+                    anonymity="elite",
+                    status_code=200,
+                )
+
+        service = ValidateService(
+            store=store,
+            protocol_validator=FakeProtocolValidator(),  # type: ignore[arg-type]
+            connectivity_validator=SlowConnectivityValidator(),  # type: ignore[arg-type]
+            anonymity_validator=RecordingAnonymityValidator(),  # type: ignore[arg-type]
+            concurrency=1,
+            validation_timeout_seconds=0.5,
+        )
+
+        outcome = await service.validate_proxy(proxy)
+
+        assert outcome.target_pool in {"checked", "elite"}
+        assert seen["timeout"] is not None
+        assert 0.05 < seen["timeout"] <= 0.36
 
     asyncio.run(run())

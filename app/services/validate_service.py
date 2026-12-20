@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import suppress
+from time import perf_counter
 
 from loguru import logger
 
@@ -25,11 +26,13 @@ class ValidateService:
         min_elite_score: int = 80,
         cooldown_seconds: int = 1800,
         governor: PerformanceGovernor | None = None,
+        validation_timeout_seconds: float | None = None,
     ) -> None:
         self._store = store
         self._protocol_validator = protocol_validator
         self._connectivity_validator = connectivity_validator
         self._anonymity_validator = anonymity_validator
+        self._validation_timeout_seconds = validation_timeout_seconds
         self._governor = governor if governor is not None and governor.enabled else None
         if self._governor is not None:
             self._limiter = AdaptiveConcurrencyLimiter(
@@ -108,6 +111,7 @@ class ValidateService:
     ) -> ProxyValidationOutcome:
         del from_pool  # Kept for backward compatibility with callers/tests.
         async with self._limiter:
+            started_at = perf_counter()
             protocol = await self._protocol_validator.validate(proxy)
             connectivity: ValidationResult | None = None
             anonymity: ValidationResult | None = None
@@ -115,7 +119,22 @@ class ValidateService:
             if protocol.ok:
                 connectivity = await self._connectivity_validator.validate(proxy)
             if connectivity is not None and connectivity.ok:
-                anonymity = await self._anonymity_validator.validate(proxy)
+                if self._validation_timeout_seconds is None:
+                    anonymity = await self._anonymity_validator.validate(proxy)
+                else:
+                    remaining = self._validation_timeout_seconds - (perf_counter() - started_at)
+                    if remaining <= 0.05:
+                        # The whole proxy validation shares one deadline so the
+                        # anonymity step cannot double the worst-case tail.
+                        anonymity = ValidationResult(
+                            validator="anonymity",
+                            ok=False,
+                            error="timeout",
+                        )
+                    else:
+                        anonymity = await self._anonymity_validator.validate(
+                            proxy, timeout_seconds=remaining
+                        )
 
             updated_proxy = apply_validation_score(proxy, protocol, connectivity, anonymity)
             target_pool = self._target_pool(updated_proxy, protocol, connectivity, anonymity)

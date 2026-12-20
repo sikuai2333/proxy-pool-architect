@@ -117,16 +117,23 @@ class AnonymityValidator(ProxyValidator):
     def set_original_ips(self, ips: Iterable[str]) -> None:
         self._original_ips = {ip.strip() for ip in ips if ip and ip.strip()}
 
-    async def validate(self, proxy: ProxyEndpoint) -> ValidationResult:
+    async def validate(
+        self,
+        proxy: ProxyEndpoint,
+        timeout_seconds: float | None = None,
+    ) -> ValidationResult:
         if self._transport is None and proxy.scheme in {"socks4", "socks5"}:
             return ValidationResult(validator="anonymity", ok=True, anonymity="elite")
 
+        effective_timeout = (
+            timeout_seconds if timeout_seconds is not None else self._timeout_seconds
+        )
         started_at = perf_counter()
         try:
             response = await probe_get(
                 proxy,
                 self._test_url,
-                timeout_seconds=self._timeout_seconds,
+                timeout_seconds=effective_timeout,
                 transport=self._transport,
                 connect_timeout_seconds=self._connect_timeout_seconds,
             )
