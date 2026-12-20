@@ -1,7 +1,7 @@
 import asyncio
 import secrets
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -262,10 +262,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
 
     # Retroactively enrich existing proxies with GeoIP data (non-blocking)
+    geo_task: asyncio.Task[None] | None = None
     if settings.geo_enabled:
         resolver = GeoResolver.from_settings(settings)
         if resolver is not None:
-            asyncio.create_task(enrich_in_background(app.state.store, resolver))
+            geo_task = asyncio.create_task(enrich_in_background(app.state.store, resolver))
 
     scheduler.start()
     gateway: ProxyGateway | None = app.state.gateway
@@ -276,7 +277,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         if gateway is not None:
             await gateway.stop()
-        scheduler.shutdown()
+        await scheduler.aclose()
+        if geo_task is not None and not geo_task.done():
+            geo_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await geo_task
         await store.close()
 
 

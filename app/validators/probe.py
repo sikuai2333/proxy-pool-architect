@@ -21,6 +21,7 @@ PROBE_USER_AGENT = (
     "Chrome/131.0 Safari/537.36"
 )
 _MAX_BODY_BYTES = 64 * 1024
+DEFAULT_CONNECT_TIMEOUT_SECONDS = 2.5
 
 
 class ProbeError(Exception):
@@ -46,15 +47,30 @@ async def probe_get(
     *,
     timeout_seconds: float,
     transport: httpx.AsyncBaseTransport | None = None,
+    connect_timeout_seconds: float | None = None,
 ) -> ProbeResponse:
     """GET ``url`` through ``proxy`` with a hard overall deadline.
 
+    ``connect_timeout_seconds`` bounds the TCP/proxy handshake separately from
+    the overall deadline so dead proxies that never answer a SYN fail fast.
     Raises ``TimeoutError``, ``httpx.HTTPError``, ``ProbeError`` or ``OSError``.
     """
+    effective_connect_timeout = min(
+        timeout_seconds,
+        connect_timeout_seconds
+        if connect_timeout_seconds is not None
+        else DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    )
     async with asyncio.timeout(timeout_seconds):
         if transport is None and proxy.scheme == "socks4":
-            return await _socks4_get(proxy, url)
-        return await _httpx_get(proxy, url, timeout_seconds, transport)
+            return await _socks4_get(proxy, url, effective_connect_timeout)
+        return await _httpx_get(
+            proxy,
+            url,
+            timeout_seconds,
+            transport,
+            effective_connect_timeout,
+        )
 
 
 async def _httpx_get(
@@ -62,18 +78,20 @@ async def _httpx_get(
     url: str,
     timeout_seconds: float,
     transport: httpx.AsyncBaseTransport | None,
+    connect_timeout_seconds: float,
 ) -> ProbeResponse:
     headers = {"User-Agent": PROBE_USER_AGENT, "Accept": "*/*"}
+    timeout = httpx.Timeout(timeout_seconds, connect=connect_timeout_seconds)
     if transport is not None:
         client = httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout_seconds),
+            timeout=timeout,
             transport=transport,
             follow_redirects=False,
             headers=headers,
         )
     else:
         client = httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout_seconds),
+            timeout=timeout,
             proxy=format_proxy_url(proxy),
             verify=shared_ssl_context(),
             follow_redirects=False,
@@ -95,7 +113,11 @@ async def _httpx_get(
         )
 
 
-async def _socks4_get(proxy: ProxyEndpoint, url: str) -> ProbeResponse:
+async def _socks4_get(
+    proxy: ProxyEndpoint,
+    url: str,
+    connect_timeout_seconds: float = DEFAULT_CONNECT_TIMEOUT_SECONDS,
+) -> ProbeResponse:
     """Minimal SOCKS4/4a client: httpx (socksio) only speaks SOCKS5."""
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -103,7 +125,8 @@ async def _socks4_get(proxy: ProxyEndpoint, url: str) -> ProbeResponse:
     target_host = parsed.hostname
     target_port = parsed.port or (443 if parsed.scheme == "https" else 80)
 
-    reader, writer = await asyncio.open_connection(proxy.host, proxy.port)
+    async with asyncio.timeout(connect_timeout_seconds):
+        reader, writer = await asyncio.open_connection(proxy.host, proxy.port)
     try:
         user_id = (proxy.username or "").encode("ascii", errors="ignore")
         request = bytearray([0x04, 0x01])

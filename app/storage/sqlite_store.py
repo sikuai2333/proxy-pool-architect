@@ -251,6 +251,71 @@ class SQLiteStore:
         await self._upsert_proxy(pool, stored)
         return stored
 
+    async def update_proxy_geo(
+        self,
+        proxy_id: str,
+        country: str | None,
+        asn: str | None,
+    ) -> bool:
+        """Update only GeoIP fields so concurrent validation state is never overwritten."""
+        db = await self._get_db()
+        cursor = await db.execute(
+            "UPDATE proxies SET country = ?, "
+            "payload = json_set(payload, '$.country', ?, '$.asn', ?) "
+            "WHERE id = ?",
+            (country, country, asn, proxy_id),
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+    async def save_proxies_bulk(
+        self,
+        items: list[tuple[ProxyPool, ProxyEndpoint]],
+    ) -> None:
+        """Upsert many validated proxies in a single transaction/commit."""
+        if not items:
+            return
+        db = await self._get_db()
+        now = utc_now_iso()
+        rows = [
+            (
+                proxy.id,
+                pool,
+                proxy.score,
+                proxy.scheme,
+                proxy.anonymity,
+                proxy.source,
+                proxy.country,
+                serialize_proxy(proxy),
+                proxy.last_checked_at,
+                proxy.cooldown_until,
+                proxy.latency_ms,
+                now,
+            )
+            for pool, proxy in items
+        ]
+        await db.executemany(
+            """
+            INSERT INTO proxies
+                (id, pool, score, scheme, anonymity, source, country, payload,
+                 last_checked_at, cooldown_until, latency_ms, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                pool = excluded.pool,
+                score = excluded.score,
+                scheme = excluded.scheme,
+                anonymity = excluded.anonymity,
+                source = excluded.source,
+                country = excluded.country,
+                payload = excluded.payload,
+                last_checked_at = excluded.last_checked_at,
+                cooldown_until = excluded.cooldown_until,
+                latency_ms = excluded.latency_ms
+            """,
+            rows,
+        )
+        await db.commit()
+
     async def get_proxy(self, proxy_id: str) -> ProxyEndpoint | None:
         db = await self._get_db()
         async with db.execute(

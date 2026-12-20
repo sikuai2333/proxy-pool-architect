@@ -24,11 +24,12 @@ async def enrich_existing_proxies(store: SQLiteStore, resolver: GeoResolver) -> 
             if proxy.country is not None:
                 continue
             enriched = resolver.enrich(proxy)
-            if enriched.country is not None:
-                pool = await store.find_proxy_pool(proxy.id)
-                if pool is not None:
-                    await store.save_proxy(pool, enriched)
-                    updated += 1
+            # Update only GeoIP fields: a validation job may have moved the
+            # proxy to another pool while this background scan was running.
+            if enriched.country is not None and await store.update_proxy_geo(
+                proxy.id, enriched.country, enriched.asn
+            ):
+                updated += 1
 
         # Yield control every batch so other tasks can run
         await asyncio.sleep(0)

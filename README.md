@@ -29,13 +29,15 @@
 
 - 多来源采集：静态代理、URL 列表（纯文本/JSON）、Clash/V2Ray 订阅、内置公开来源目录、本地 Tor / 适配器核心。
 - 后台可新增/编辑/启停抓取源（`url_list` / `clash` / `static`），随调度器抓取，也可立即执行。
-- APScheduler 定时抓取与验证，支持手动触发验证；SQLite 单文件存储，无需 Redis 等外部服务。
+- APScheduler 定时抓取（默认 6 小时，可配置为 12 小时等）；每轮抓取完成后立即在后台连续分批验证新代理，直到 `raw` 积压清空，另有周期性复检；SQLite 单文件存储，无需 Redis 等外部服务。
 
 **验证与质量**
 
 - 协议、连通性（响应必须包含预期标记，防止假 200 页面）、匿名性（精确 IP 匹配）三层验证。
+- 验证器底层优化：连接阶段独立快速失败（死代理不再占满整个超时窗口）、整批结果单事务批量落库、动态并发信号量；实测同环境下批次吞吐提升 3 倍以上。
+- 服务器性能调度：采样 CPU / 内存 / 每核负载，过载时自动降低验证并发并在批次间指数退避休眠降频（周期性验证也会让路），负载恢复后逐级调高并发，避免小内存服务器被验证任务拖死。
 - `raw → checked / elite / dead` 生命周期与 `cooldown` 冷却池，连续失败自动淘汰。
-- 可按国家 / ASN  GeoIP 富化（本地 CSV）。
+- 可按国家 / ASN  GeoIP 富化（本地 CIDR CSV，可用 `scripts/build_geo_csv.py` 从 DB-IP Lite 生成；前缀哈希/区间索引实现，百万级 CIDR 查表不拖慢抓取）。
 - 来源健康度统计：历史有效率、延迟、抓取失败次数，连续失败或长期零有效自动停用异常来源。
 - 代理库自动清理：每来源保留上限、长期低分清理、过期未验证 raw 清理、`host:port` 端点去重。
 
@@ -324,7 +326,9 @@ docs/se/                  需求 / 规格 / 计划 / 任务记录
 
 **代理生命周期**：`raw` → 验证 → `elite`（匿名 `elite` 且评分 ≥ `MIN_ELITE_SCORE`）/ `checked` / `cooldown`（冷却到期回到 `raw`）/ `dead`（连续失败 ≥5）。抓取只插入未见过的代理，不会重置已验证代理的评分与状态。
 
-**调度任务**：抓取任务按 `FETCH_INTERVAL_SECONDS` 合并配置与后台抓取源；验证任务按 `VALIDATE_INTERVAL_SECONDS` 混合验证新 `raw` 与过期已验证代理，并执行来源健康度评估与清理。`SCHEDULER_ENABLED=false` 时仅支持界面/接口手动触发。
+**调度任务**：抓取任务按 `FETCH_INTERVAL_SECONDS`（默认 6 小时）合并配置与后台抓取源；抓取结束后立即启动后台验证排空循环，连续分批验证 `raw` 与到期复检的代理，直到积压清空；周期验证任务按 `VALIDATE_INTERVAL_SECONDS` 兜底复检并执行来源健康度评估与代理库清理。`SCHEDULER_ENABLED=false` 时仅支持界面/接口手动触发。
+
+**运行日志与分页**：事件日志与验证任务日志保存在内存环形缓冲区（默认上限 500 条事件 / 200 条任务，TTL 分别 24 小时 / 7 天），超出上限或过期自动清理，重启后清空，不写入磁盘数据库；`/api/events`、`/api/validation/jobs` 均支持 `limit` / `offset` 分页，控制台日志页与验证页使用服务端分页。服务进程输出到 systemd journal，由 journald 的容量与保留期策略自动轮转清理。
 
 ---
 
@@ -405,6 +409,8 @@ docs/se/                  需求 / 规格 / 计划 / 任务记录
 | `APP_HOST` / `APP_PORT` | `0.0.0.0` / `8000` | 本地启动命令使用的地址与端口 |
 | `DB_PATH` | `data/proxy_pool.db` | SQLite 数据库文件 |
 | `LOG_LEVEL` / `LOG_JSON` | `INFO` / `false` | 日志级别 / 结构化 JSON 日志 |
+| `RUNTIME_EVENT_LIMIT` / `RUNTIME_EVENT_RETENTION_SECONDS` | `500` / `86400` | 事件日志条数上限 / 过期清理秒数 |
+| `RUNTIME_VALIDATION_JOB_LIMIT` / `RUNTIME_VALIDATION_JOB_RETENTION_SECONDS` | `200` / `604800` | 验证任务日志条数上限 / 过期清理秒数 |
 | `CORS_ALLOWED_ORIGINS` | `["http://localhost:5173","http://127.0.0.1:5173"]` | 允许的 CORS 来源 |
 | `ALLOWED_HOSTS` | `[]` | 受信 Host 列表（反向代理部署时设置） |
 | `GZIP_MINIMUM_SIZE` | `1024` | Gzip 压缩阈值（0 关闭） |
@@ -436,7 +442,7 @@ docs/se/                  需求 / 规格 / 计划 / 任务记录
 | `GITHUB_MIRRORS` | `[]` | GitHub 加速镜像前缀 |
 | `PROVIDER_URL_TIMEOUT_SECONDS` / `PROVIDER_URL_CONCURRENCY` | `10` / `5` | 来源下载超时与并发 |
 | `PROVIDER_URL_MAX_BYTES` / `PROVIDER_SOURCE_MAX_PROXIES` | `5242880` / `20000` | 单来源下载大小与代理数量上限 |
-| `GEO_ENABLED` / `GEO_FILE` | `false` / `config/geo.csv` | 本地 CIDR GeoIP 富化 |
+| `GEO_ENABLED` / `GEO_FILE` | `false` / `config/geo.csv` | 本地 CIDR GeoIP 富化；CSV 列为 `cidr,country,asn` |
 | `SOURCE_AUTO_DISABLE_ENABLED` | `true` | 自动停用异常后台来源 |
 | `SOURCE_MAX_CONSECUTIVE_FAILURES` | `5` | 连续抓取失败阈值 |
 | `SOURCE_ZERO_VALID_MIN_ATTEMPTS` | `50` | 零有效自动停用所需累计验证次数 |
@@ -445,8 +451,17 @@ docs/se/                  需求 / 规格 / 计划 / 任务记录
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `VALIDATE_CONCURRENCY` | `100` | 并发验证数（1..500） |
-| `VALIDATE_TIMEOUT_SECONDS` | `10` | 验证请求超时（1..120） |
+| `VALIDATE_CONCURRENCY` | `100` | 验证并发上限（1..500）；`.env.example` 示例为 400，受性能调度动态约束 |
+| `VALIDATE_CONNECT_TIMEOUT_SECONDS` | `2.5` | 连接阶段超时（0.1..120），死代理快速失败；整体仍受 `VALIDATE_TIMEOUT_SECONDS` 约束 |
+| `VALIDATE_TIMEOUT_SECONDS` | `10` | 验证请求总超时（1..120） |
+| `VALIDATE_BATCH_SIZE` | `300` | 每批验证代理数量（`.env.example` 示例为 500） |
+| `PERFORMANCE_GOVERNOR_ENABLED` | `true` | 启用服务器性能调度（自动调节并发/降频） |
+| `PERFORMANCE_MIN_CONCURRENCY` | `8` | 过载时允许降到的最小并发 |
+| `PERFORMANCE_CPU_HIGH_PERCENT` / `PERFORMANCE_CPU_LOW_PERCENT` | `85` / `55` | CPU 过载 / 低负载阈值（%） |
+| `PERFORMANCE_MEMORY_HIGH_PERCENT` / `PERFORMANCE_MEMORY_LOW_PERCENT` | `88` / `72` | 内存过载 / 低负载阈值（%） |
+| `PERFORMANCE_LOAD_HIGH_PER_CORE` / `PERFORMANCE_LOAD_LOW_PER_CORE` | `1.5` / `0.8` | 每核 1 分钟负载过载 / 低负载阈值 |
+| `PERFORMANCE_SAMPLE_INTERVAL_SECONDS` | `1` | 性能采样与并发调节周期（秒） |
+| `PERFORMANCE_MAX_THROTTLE_SECONDS` | `30` | 过载时批次间最大休眠秒数（指数退避） |
 | `TEST_URL` / `TEST_EXPECT_TEXT` | `https://httpbin.org/ip` / `origin` | 连通性测试地址与响应必须包含的文本 |
 | `ANONYMITY_TEST_URL` | `http://httpbin.org/get` | 匿名性测试地址（必须为 http://） |
 | `VALIDATOR_ORIGINAL_IP` | 自动探测 | 本机公网 IP，用于识别透明代理 |
@@ -456,9 +471,21 @@ docs/se/                  需求 / 规格 / 计划 / 任务记录
 | `COOLDOWN_SECONDS` | `1800` | 冷却时长 |
 | `SESSION_AFFINITY_TTL_SECONDS` | `3600` | 会话亲和 TTL |
 | `SCHEDULER_ENABLED` | `false`（镜像内 `true`） | 启用后台调度器 |
-| `FETCH_INTERVAL_SECONDS` | `1800` | 抓取间隔（60..604800） |
-| `VALIDATE_INTERVAL_SECONDS` | `600` | 验证间隔（30..604800） |
-| `VALIDATE_BATCH_SIZE` | `300` | 每轮验证代理数量 |
+| `FETCH_INTERVAL_SECONDS` | `21600` | 抓取间隔（60..604800）；默认 6 小时，可设为 43200（12 小时） |
+| `VALIDATE_INTERVAL_SECONDS` | `600` | 兜底复检周期（30..604800）；抓取后会有立即执行的连续验证排空 |
+
+### GeoIP 数据（可选）
+
+`GEO_ENABLED=true` 时从 `GEO_FILE`（默认 `config/geo.csv`）读取 `cidr,country,asn`，服务启动时构建内存索引并后台补齐存量代理的国家/ASN，新抓取与 URL 导入的代理在入库前即时富化。仓库不内置 GeoIP 数据，可用 `scripts/build_geo_csv.py` 合并 DB-IP Lite 免费库生成：
+
+```bash
+curl -LO https://download.db-ip.com/free/dbip-country-lite-2026-12.csv.gz
+curl -LO https://download.db-ip.com/free/dbip-asn-lite-2026-12.csv.gz
+python scripts/build_geo_csv.py --country dbip-country-lite-2026-12.csv.gz \
+  --asn dbip-asn-lite-2026-12.csv.gz --output config/geo.csv
+```
+
+每月重新下载并生成后替换 `config/geo.csv` 并重启服务即可（文件路径、修改时间或大小变化会自动重新加载）。DB-IP Lite 数据遵循 CC BY 4.0，转发/展示时请保留出处 <https://db-ip.com>。
 
 ### 清理与安全网络
 

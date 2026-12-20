@@ -25,11 +25,13 @@ class ConnectivityValidator(ProxyValidator):
         timeout_seconds: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
         expect_text: str | None = None,
+        connect_timeout_seconds: float | None = None,
     ) -> None:
         self._test_url = test_url
         self._timeout_seconds = timeout_seconds
         self._transport = transport
         self._expect_text = expect_text or None
+        self._connect_timeout_seconds = connect_timeout_seconds
 
     async def validate(self, proxy: ProxyEndpoint) -> ValidationResult:
         started_at = perf_counter()
@@ -39,6 +41,7 @@ class ConnectivityValidator(ProxyValidator):
                 self._test_url,
                 timeout_seconds=self._timeout_seconds,
                 transport=self._transport,
+                connect_timeout_seconds=self._connect_timeout_seconds,
             )
         except Exception as exc:
             return ValidationResult(

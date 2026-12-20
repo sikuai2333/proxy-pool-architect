@@ -112,6 +112,12 @@ class RuntimeActivityService:
         with self._lock:
             return {name: summary.model_copy() for name, summary in self._provider_states.items()}
 
+    def prune_expired(self) -> None:
+        """Drop events and validation jobs past their retention window."""
+        with self._lock:
+            self._prune_events_locked()
+            self._prune_validation_jobs_locked()
+
     def _prune_events_locked(self) -> None:
         threshold = datetime.now(UTC) - self._event_retention
         while self._events and parse_utc_datetime(self._events[-1].created_at) < threshold:

@@ -249,3 +249,51 @@ def test_validate_service_moves_repeated_failure_to_dead_pool() -> None:
         assert [stored.id for stored in await store.list_proxies("dead")] == [proxy.id]
 
     asyncio.run(run())
+
+
+def test_validate_proxies_persists_whole_batch_in_one_pass() -> None:
+    async def run() -> None:
+        store = SQLiteStore(":memory:")
+        proxies = [
+            await store.add_proxy(
+                "raw",
+                make_proxy().model_copy(
+                    update={
+                        "id": f"http-10.0.0.{index}-8080",
+                        "host": f"10.0.0.{index}",
+                        "source": f"source-{index}",
+                    }
+                ),
+            )
+            for index in range(1, 4)
+        ]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection failed", request=request)
+
+        service = ValidateService(
+            store=store,
+            protocol_validator=ProtocolValidator(),
+            connectivity_validator=ConnectivityValidator(
+                test_url="https://example.test/ip",
+                timeout_seconds=1,
+                transport=httpx.MockTransport(handler),
+            ),
+            anonymity_validator=AnonymityValidator(
+                test_url="https://example.test/headers",
+                timeout_seconds=1,
+                transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+            ),
+            concurrency=3,
+            min_elite_score=80,
+        )
+
+        outcomes = await service.validate_proxies(proxies)
+
+        assert {outcome.proxy_id for outcome in outcomes} == {proxy.id for proxy in proxies}
+        assert all(outcome.target_pool == "cooldown" for outcome in outcomes)
+        assert await store.list_proxies("raw") == []
+        stored_ids = {stored.id for stored in await store.list_proxies("cooldown")}
+        assert stored_ids == {proxy.id for proxy in proxies}
+
+    asyncio.run(run())

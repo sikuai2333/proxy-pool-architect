@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
 
@@ -13,6 +14,7 @@ from app.services.cleanup_service import CleanupService, load_cleanup_settings
 from app.services.cooldown_service import CooldownService
 from app.services.fetch_service import FetchService
 from app.services.geo_service import GeoResolver
+from app.services.performance_governor import PerformanceGovernor
 from app.services.runtime_activity_service import RuntimeActivityService
 from app.services.source_health_service import SourceHealthService
 from app.services.source_service import load_dynamic_providers
@@ -43,6 +45,8 @@ class SchedulerService:
         self._registered = False
         self._validate_lock = asyncio.Lock()
         self._fetch_lock = asyncio.Lock()
+        self._drain_task: asyncio.Task[None] | None = None
+        self._performance_governor = PerformanceGovernor.from_settings(settings)
         self._ip_resolver = OriginalIpResolver(
             settings.validator_ip_echo_url,
             timeout_seconds=settings.validate_timeout_seconds,
@@ -73,11 +77,23 @@ class SchedulerService:
             logger.info("Scheduler started with jobs: {}", self.job_ids)
 
     def shutdown(self) -> None:
+        if self._drain_task is not None and not self._drain_task.done():
+            self._drain_task.cancel()
         if self._scheduler.running:
             self._scheduler.shutdown(wait=False)
             logger.info("Scheduler stopped")
 
+    async def aclose(self) -> None:
+        """Stop jobs and wait for the background validation drain to exit."""
+        self.shutdown()
+        task = self._drain_task
+        if task is not None and not task.done():
+            with suppress(asyncio.CancelledError):
+                await task
+        self._drain_task = None
+
     def refresh_jobs(self) -> None:
+        self._performance_governor.set_max_concurrency(self._settings.validate_concurrency)
         if not self._settings.scheduler_enabled:
             return
         self._upsert_jobs()
@@ -201,8 +217,82 @@ class SchedulerService:
             len(failed),
             self._elapsed_ms(started_at),
         )
+        # Validate new proxies right away instead of waiting for the next
+        # periodic validation tick. The drain loop keeps running full batches
+        # in the background until the raw backlog is processed.
+        self._schedule_validation_drain()
+
+    def _schedule_validation_drain(self) -> None:
+        if not self._settings.scheduler_enabled:
+            return
+        if self._drain_task is not None and not self._drain_task.done():
+            return
+        self._drain_task = asyncio.create_task(self._drain_validation_loop())
+
+    async def _drain_validation_loop(self) -> None:
+        batches = 0
+        processed = 0
+        logger.info("Post-fetch validation drain started")
+        try:
+            while True:
+                job = await self.run_validate_once()
+                if job.status != "finished":
+                    break
+                batches += 1
+                processed += job.checked_count
+                if job.checked_count < self._settings.validate_batch_size:
+                    break
+                # Between batches let the performance governor reduce request
+                # frequency when the host is under pressure.
+                decision = self._performance_governor.sample_and_adjust()
+                if decision.throttle_seconds > 0:
+                    logger.info(
+                        "Performance governor throttling validation: status={} "
+                        "cpu={} memory={} load_per_core={} concurrency={} sleep_seconds={}",
+                        decision.status,
+                        decision.load.cpu_percent,
+                        decision.load.memory_percent,
+                        decision.load.load_per_core,
+                        decision.concurrency,
+                        decision.throttle_seconds,
+                    )
+                    await asyncio.sleep(decision.throttle_seconds)
+                else:
+                    # Yield to the event loop between batches so API requests and
+                    # other jobs are not starved by a large backlog.
+                    await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            logger.info(
+                "Post-fetch validation drain cancelled: batches={} processed={}",
+                batches,
+                processed,
+            )
+            raise
+        except Exception as exc:
+            logger.opt(exception=exc).warning(
+                "Post-fetch validation drain failed: {}", exc.__class__.__name__
+            )
+        else:
+            logger.info(
+                "Post-fetch validation drain finished: batches={} processed={}",
+                batches,
+                processed,
+            )
+        finally:
+            self._runtime_activity.prune_expired()
 
     async def _run_validate_job(self) -> None:
+        if self._settings.performance_governor_enabled:
+            decision = self._performance_governor.sample_and_adjust()
+            if decision.status == "overloaded":
+                logger.info(
+                    "Skipping periodic validation while host load is high: "
+                    "cpu={} memory={} load_per_core={}",
+                    decision.load.cpu_percent,
+                    decision.load.memory_percent,
+                    decision.load.load_per_core,
+                )
+                return
         await self.run_validate_once()
 
     async def _execute_validate_job(
@@ -232,15 +322,18 @@ class SchedulerService:
                     test_url=self._settings.test_url,
                     timeout_seconds=self._settings.validate_timeout_seconds,
                     expect_text=self._settings.test_expect_text,
+                    connect_timeout_seconds=self._settings.validate_connect_timeout_seconds,
                 ),
                 anonymity_validator=AnonymityValidator(
                     test_url=self._settings.anonymity_test_url,
                     timeout_seconds=self._settings.validate_timeout_seconds,
                     original_ips=original_ips,
+                    connect_timeout_seconds=self._settings.validate_connect_timeout_seconds,
                 ),
                 concurrency=self._settings.validate_concurrency,
                 min_elite_score=self._settings.min_elite_score,
                 cooldown_seconds=self._settings.cooldown_seconds,
+                governor=self._performance_governor,
             )
             released = await CooldownService(self._store).release_expired(limit=batch_size)
 

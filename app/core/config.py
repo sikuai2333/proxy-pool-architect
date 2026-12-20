@@ -63,6 +63,21 @@ class Settings(BaseSettings):
 
     validate_concurrency: int = Field(default=100, ge=1, le=500)
     validate_timeout_seconds: float = Field(default=10.0, ge=1, le=120)
+    # Dead proxies often silently drop TCP SYNs; fail those much sooner than
+    # the overall probe deadline so validation throughput stays high.
+    validate_connect_timeout_seconds: float = Field(default=2.5, ge=0.1, le=120)
+    # Server performance governor: adapt validation concurrency to host load
+    # and pause between batches when CPU/memory/load average is under pressure.
+    performance_governor_enabled: bool = True
+    performance_min_concurrency: int = Field(default=8, ge=1, le=500)
+    performance_cpu_high_percent: float = Field(default=85.0, ge=1.0, le=100.0)
+    performance_cpu_low_percent: float = Field(default=55.0, ge=0.0, le=99.0)
+    performance_memory_high_percent: float = Field(default=88.0, ge=1.0, le=100.0)
+    performance_memory_low_percent: float = Field(default=72.0, ge=0.0, le=99.0)
+    performance_load_high_per_core: float = Field(default=1.5, ge=0.1, le=100.0)
+    performance_load_low_per_core: float = Field(default=0.8, ge=0.0, le=100.0)
+    performance_sample_interval_seconds: float = Field(default=1.0, ge=0.1, le=60.0)
+    performance_max_throttle_seconds: float = Field(default=30.0, ge=0.0, le=600.0)
     test_url: str = "https://httpbin.org/ip"
     # Marker the genuine TEST_URL response always contains; guards against
     # proxies that answer 200 with their own page. Empty string disables it.
@@ -93,7 +108,7 @@ class Settings(BaseSettings):
     gateway_password: str = ""
 
     scheduler_enabled: bool = False
-    fetch_interval_seconds: int = Field(default=1800, ge=60, le=604800)
+    fetch_interval_seconds: int = Field(default=21600, ge=60, le=604800)
     validate_interval_seconds: int = Field(default=600, ge=30, le=604800)
     validate_batch_size: int = Field(default=300, ge=1)
 

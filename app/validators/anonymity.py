@@ -99,10 +99,12 @@ class AnonymityValidator(ProxyValidator):
         original_ip: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         original_ips: Iterable[str] | None = None,
+        connect_timeout_seconds: float | None = None,
     ) -> None:
         self._test_url = test_url
         self._timeout_seconds = timeout_seconds
         self._transport = transport
+        self._connect_timeout_seconds = connect_timeout_seconds
         ips = {ip.strip() for ip in (original_ips or []) if ip and ip.strip()}
         if original_ip:
             ips.add(original_ip.strip())
@@ -126,6 +128,7 @@ class AnonymityValidator(ProxyValidator):
                 self._test_url,
                 timeout_seconds=self._timeout_seconds,
                 transport=self._transport,
+                connect_timeout_seconds=self._connect_timeout_seconds,
             )
         except Exception as exc:
             return ValidationResult(
