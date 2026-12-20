@@ -121,3 +121,38 @@ def test_fetch_job_schedules_validation_drain(monkeypatch) -> None:
     asyncio.run(run())
 
     assert validate_calls == [None]
+
+
+def test_periodic_validation_job_drains_expired_cooldown_backlog() -> None:
+    settings = Settings(
+        scheduler_enabled=True,
+        validate_batch_size=100,
+        performance_governor_enabled=False,
+    )
+    scheduler = SchedulerService(settings, SQLiteStore(":memory:"))
+    calls = 0
+
+    async def fake_validate(limit: int | None = None) -> ValidationJob:
+        nonlocal calls
+        calls += 1
+        return ValidationJob(
+            id="job-periodic",
+            started_at=utc_now_iso(),
+            finished_at=utc_now_iso(),
+            checked_count=0,
+            success_count=0,
+            fail_count=0,
+            timeout_count=0,
+            status="finished",
+        )
+
+    scheduler.run_validate_once = fake_validate  # type: ignore[method-assign]
+
+    async def run() -> None:
+        await scheduler._run_validate_job()
+        assert scheduler._drain_task is not None
+        await scheduler._drain_task
+
+    asyncio.run(run())
+
+    assert calls == 1

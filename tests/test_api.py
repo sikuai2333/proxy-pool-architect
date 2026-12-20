@@ -175,23 +175,36 @@ def test_report_proxy_updates_score_and_counts() -> None:
     assert payload["success_count"] == 3
 
 
-def test_report_proxy_moves_repeated_failure_to_cooldown() -> None:
+def test_report_proxy_moves_failure_to_cooldown_then_dead() -> None:
     client, store = make_client()
     proxy = make_proxy("http-1.2.3.4-8080", score=50).model_copy(
-        update={"fail_count": 2, "consecutive_fail_count": 2}
+        update={"fail_count": 1, "consecutive_fail_count": 0}
     )
     asyncio.run(store.add_proxy("checked", proxy))
 
-    response = client.post(
+    first = client.post(
         "/api/proxy/report",
         json={"proxy_id": "http-1.2.3.4-8080", "ok": False, "error": "timeout"},
     )
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["status"] == "cooldown"
-    assert payload["fail_count"] == 3
+    assert first.status_code == 200
+    first_payload = first.json()
+    assert first_payload["status"] == "cooldown"
+    assert first_payload["fail_count"] == 2
     assert [stored.id for stored in asyncio.run(store.list_proxies("cooldown"))] == [
+        "http-1.2.3.4-8080"
+    ]
+
+    second = client.post(
+        "/api/proxy/report",
+        json={"proxy_id": "http-1.2.3.4-8080", "ok": False, "error": "timeout"},
+    )
+
+    assert second.status_code == 200
+    second_payload = second.json()
+    assert second_payload["status"] == "dead"
+    assert asyncio.run(store.list_proxies("cooldown")) == []
+    assert [stored.id for stored in asyncio.run(store.list_proxies("dead"))] == [
         "http-1.2.3.4-8080"
     ]
 

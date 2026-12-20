@@ -24,9 +24,10 @@ class ValidateService:
         anonymity_validator: AnonymityValidator,
         concurrency: int = 100,
         min_elite_score: int = 80,
-        cooldown_seconds: int = 1800,
+        cooldown_seconds: int = 300,
         governor: PerformanceGovernor | None = None,
         validation_timeout_seconds: float | None = None,
+        dead_fail_threshold: int = 2,
     ) -> None:
         self._store = store
         self._protocol_validator = protocol_validator
@@ -48,6 +49,7 @@ class ValidateService:
             )
         self._min_elite_score = min_elite_score
         self._cooldown_seconds = cooldown_seconds
+        self._dead_fail_threshold = max(1, dead_fail_threshold)
 
     @property
     def concurrency_limit(self) -> int:
@@ -175,7 +177,7 @@ class ValidateService:
         if not protocol.ok:
             return "dead"
         if connectivity is None or not connectivity.ok:
-            if proxy.consecutive_fail_count >= 5:
+            if proxy.consecutive_fail_count >= self._dead_fail_threshold:
                 return "dead"
             return "cooldown"
         if (

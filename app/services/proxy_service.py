@@ -16,12 +16,14 @@ class ProxyService:
     def __init__(
         self,
         store: SQLiteStore,
-        cooldown_seconds: int = 1800,
+        cooldown_seconds: int = 300,
         session_affinity_ttl_seconds: int = 3600,
+        dead_fail_threshold: int = 2,
     ) -> None:
         self._store = store
         self._cooldown_seconds = cooldown_seconds
         self._session_affinity_ttl_seconds = session_affinity_ttl_seconds
+        self._dead_fail_threshold = max(1, dead_fail_threshold)
 
     async def get_proxy(
         self,
@@ -113,10 +115,10 @@ class ProxyService:
             updates["latency_ms"] = report.latency_ms
 
         updated_proxy = proxy.model_copy(update=updates)
-        if consecutive_fail_count >= 5 and pool != "dead":
+        if consecutive_fail_count >= self._dead_fail_threshold and pool != "dead":
             await self._store.remove_proxy(pool, proxy.id)
             return await self._store.add_proxy("dead", updated_proxy)
-        if consecutive_fail_count >= 3 and pool != "cooldown":
+        if pool != "cooldown":
             await self._store.remove_proxy(pool, proxy.id)
             return await self._store.add_proxy(
                 "cooldown",

@@ -92,7 +92,10 @@ class Settings(BaseSettings):
     revalidate_interval_seconds: int = Field(default=1800, ge=60)
     dead_retention_seconds: int = Field(default=86400, ge=60)
     min_elite_score: int = Field(default=80, ge=0, le=100)
-    cooldown_seconds: int = Field(default=1800, ge=1, le=2592000)
+    cooldown_seconds: int = Field(default=300, ge=1, le=2592000)
+    # Consecutive failed validations (or downstream failure reports) before a
+    # proxy is moved to the dead pool.
+    dead_fail_threshold: int = Field(default=2, ge=1, le=100)
     session_affinity_ttl_seconds: int = Field(default=3600, ge=1)
 
     gateway_enabled: bool = False

@@ -324,7 +324,7 @@ docs/se/                  需求 / 规格 / 计划 / 任务记录
 
 **数据表**：`proxies`、`kv_store`（会话、运行时凭据、选择权重、清理策略）、`fetch_sources`、`proxy_rules`、`api_keys`、`api_key_usage`、`source_health`。迁移采用 `PRAGMA user_version` 渐进升级。
 
-**代理生命周期**：`raw` → 验证 → `elite`（匿名 `elite` 且评分 ≥ `MIN_ELITE_SCORE`）/ `checked` / `cooldown`（冷却到期回到 `raw`）/ `dead`（连续失败 ≥5）。抓取只插入未见过的代理，不会重置已验证代理的评分与状态。
+**代理生命周期**：`raw` → 验证 → `elite`（匿名 `elite` 且评分 ≥ `MIN_ELITE_SCORE`）/ `checked` / `cooldown`（默认冷却 5 分钟后回到 `raw` 重试）/ `dead`（连续失败 ≥ `DEAD_FAIL_THRESHOLD`，默认 2 次即淘汰）。周期验证或抓取后的验证排空会自动释放到期冷却代理并继续验证，避免冷却池长期堆积。抓取只插入未见过的代理，不会重置已验证代理的评分与状态。
 
 **调度任务**：抓取任务按 `FETCH_INTERVAL_SECONDS`（默认 6 小时）合并配置与后台抓取源；抓取结束后立即启动后台验证排空循环，连续分批验证 `raw` 与到期复检的代理，直到积压清空；周期验证任务按 `VALIDATE_INTERVAL_SECONDS` 兜底复检并执行来源健康度评估与代理库清理。`SCHEDULER_ENABLED=false` 时仅支持界面/接口手动触发。
 
@@ -468,7 +468,8 @@ docs/se/                  需求 / 规格 / 计划 / 任务记录
 | `MIN_ELITE_SCORE` | `80` | 进入 `elite` 池的最低评分 |
 | `REVALIDATE_INTERVAL_SECONDS` | `1800` | 已通过代理复检周期 |
 | `DEAD_RETENTION_SECONDS` | `86400` | `dead` 代理保留时间 |
-| `COOLDOWN_SECONDS` | `1800` | 冷却时长 |
+| `COOLDOWN_SECONDS` | `300` | 冷却时长（秒）；失败代理冷却到期后回 `raw` 重试 |
+| `DEAD_FAIL_THRESHOLD` | `2` | 连续失败达到该次数后进入 `dead` 池 |
 | `SESSION_AFFINITY_TTL_SECONDS` | `3600` | 会话亲和 TTL |
 | `SCHEDULER_ENABLED` | `false`（镜像内 `true`） | 启用后台调度器 |
 | `FETCH_INTERVAL_SECONDS` | `21600` | 抓取间隔（60..604800）；默认 6 小时，可设为 43200（12 小时） |

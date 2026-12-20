@@ -293,7 +293,9 @@ class SchedulerService:
                     decision.load.load_per_core,
                 )
                 return
-        await self.run_validate_once()
+        # A periodic tick also drains backlogs (for example cooldown entries
+        # that just expired) instead of stopping after a single batch.
+        self._schedule_validation_drain()
 
     async def _execute_validate_job(
         self,
@@ -335,6 +337,7 @@ class SchedulerService:
                 cooldown_seconds=self._settings.cooldown_seconds,
                 governor=self._performance_governor,
                 validation_timeout_seconds=self._settings.validate_timeout_seconds,
+                dead_fail_threshold=self._settings.dead_fail_threshold,
             )
             released = await CooldownService(self._store).release_expired(limit=batch_size)
 

@@ -68,6 +68,7 @@ def get_proxy_service(store: Annotated[SQLiteStore, Depends(get_store)]) -> Prox
         store,
         cooldown_seconds=settings.cooldown_seconds,
         session_affinity_ttl_seconds=settings.session_affinity_ttl_seconds,
+        dead_fail_threshold=settings.dead_fail_threshold,
     )
 
 
