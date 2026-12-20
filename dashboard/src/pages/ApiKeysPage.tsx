@@ -41,9 +41,22 @@ import {
 import { CopyButton } from "../components/CopyButton";
 import { PageHeader } from "../components/PageHeader";
 import { useI18n } from "../i18n";
-import type { ApiKey, ApiKeyCreated, ApiKeyInput, ProxyScheme } from "../types";
+import type {
+  ApiKey,
+  ApiKeyCreated,
+  ApiKeyInput,
+  ProxyScheme,
+  SubscriptionAnonymity
+} from "../types";
 
 const SCHEMES: ProxyScheme[] = ["http", "https", "socks4", "socks5"];
+const SUBSCRIPTION_ANONYMITY_OPTIONS: {
+  labelKey: "apiKeys.anonElite" | "apiKeys.anonAnonymous";
+  value: SubscriptionAnonymity;
+}[] = [
+  { labelKey: "apiKeys.anonElite", value: "elite" },
+  { labelKey: "apiKeys.anonAnonymous", value: "anonymous" }
+];
 
 interface KeyFormValues {
   name: string;
@@ -52,6 +65,9 @@ interface KeyFormValues {
   countriesText: string;
   rate_limit_per_minute: number;
   daily_quota: number;
+  subscriptionAnonymity: SubscriptionAnonymity[];
+  subscriptionLimit: number;
+  subscriptionMaxAgeMinutes: number;
 }
 
 const EMPTY_FORM: KeyFormValues = {
@@ -60,7 +76,10 @@ const EMPTY_FORM: KeyFormValues = {
   schemes: [],
   countriesText: "",
   rate_limit_per_minute: 60,
-  daily_quota: 0
+  daily_quota: 0,
+  subscriptionAnonymity: ["elite", "anonymous"],
+  subscriptionLimit: 30,
+  subscriptionMaxAgeMinutes: 15
 };
 
 function issuedUrls(token: string) {
@@ -173,7 +192,13 @@ export function ApiKeysPage() {
           .map((item) => item.trim().toUpperCase())
           .filter(Boolean),
         rate_limit_per_minute: values.rate_limit_per_minute ?? 0,
-        daily_quota: values.daily_quota ?? 0
+        daily_quota: values.daily_quota ?? 0,
+        subscription_limit: values.subscriptionLimit ?? 30,
+        subscription_anonymities: values.subscriptionAnonymity ?? ["elite", "anonymous"],
+        subscription_max_age_seconds: Math.max(
+          0,
+          Math.round((values.subscriptionMaxAgeMinutes ?? 15) * 60)
+        )
       };
       return editing ? updateApiKey(editing.id, payload) : createApiKey(payload);
     },
@@ -233,7 +258,11 @@ export function ApiKeysPage() {
       schemes: key.allowed_schemes,
       countriesText: key.allowed_countries.join(", "),
       rate_limit_per_minute: key.rate_limit_per_minute,
-      daily_quota: key.daily_quota
+      daily_quota: key.daily_quota,
+      subscriptionAnonymity:
+        key.subscription_anonymities?.length ? key.subscription_anonymities : ["elite", "anonymous"],
+      subscriptionLimit: key.subscription_limit ?? 30,
+      subscriptionMaxAgeMinutes: Math.round((key.subscription_max_age_seconds ?? 900) / 60)
     });
     setFormOpen(true);
   }
@@ -292,6 +321,37 @@ export function ApiKeysPage() {
           </span>
         </Space>
       )
+    },
+    {
+      title: t("apiKeys.subscriptionColumn"),
+      key: "subscription",
+      width: 230,
+      render: (_, key) => {
+        const anonymities = key.subscription_anonymities?.length
+          ? key.subscription_anonymities
+          : ["elite", "anonymous"];
+        const anonymityLabel = anonymities
+          .map((value) => (value === "elite" ? t("apiKeys.anonEliteShort") : t("apiKeys.anonAnonymousShort")))
+          .join(" + ");
+        const ageLabel =
+          key.subscription_max_age_seconds > 0
+            ? t("apiKeys.minutesShort", { value: Math.round(key.subscription_max_age_seconds / 60) })
+            : t("apiKeys.unlimited");
+        return (
+          <Space direction="vertical" size={0}>
+            <span>
+              {t("apiKeys.subscriptionSummary", {
+                limit: formatNumber(key.subscription_limit ?? 30),
+                anonymity: anonymityLabel,
+                age: ageLabel
+              })}
+            </span>
+            <span className="app-muted" style={{ fontSize: 12 }}>
+              {t("apiKeys.autoSwitchShort")}
+            </span>
+          </Space>
+        );
+      }
     },
     {
       title: t("apiKeys.usage"),
@@ -434,6 +494,42 @@ export function ApiKeysPage() {
           </Space>
           <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
             {t("apiKeys.limitsHint")}
+          </Typography.Paragraph>
+          <Typography.Title level={5} style={{ marginTop: 18, marginBottom: 8 }}>
+            {t("apiKeys.subscriptionSection")}
+          </Typography.Title>
+          <Form.Item
+            name="subscriptionAnonymity"
+            label={t("apiKeys.subscriptionAnonymities")}
+            rules={[
+              {
+                required: true,
+                type: "array",
+                min: 1,
+                message: t("apiKeys.subscriptionAnonRequired")
+              }
+            ]}
+          >
+            <Checkbox.Group
+              options={SUBSCRIPTION_ANONYMITY_OPTIONS.map((option) => ({
+                label: t(option.labelKey),
+                value: option.value
+              }))}
+            />
+          </Form.Item>
+          <Space size={16} wrap>
+            <Form.Item name="subscriptionLimit" label={t("apiKeys.subscriptionLimit")}>
+              <InputNumber min={1} max={500} style={{ width: 180 }} />
+            </Form.Item>
+            <Form.Item name="subscriptionMaxAgeMinutes" label={t("apiKeys.subscriptionMaxAge")}>
+              <InputNumber min={0} max={10080} style={{ width: 180 }} />
+            </Form.Item>
+          </Space>
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+            {t("apiKeys.subscriptionDefaultsHint")}
+          </Typography.Paragraph>
+          <Typography.Paragraph type="secondary" style={{ marginTop: 6, marginBottom: 0 }}>
+            {t("apiKeys.subscriptionAutoSwitchHint")}
           </Typography.Paragraph>
           {saveMutation.isError ? (
             <Alert

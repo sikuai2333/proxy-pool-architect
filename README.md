@@ -45,7 +45,7 @@
 
 - `GET /api/proxy` / `GET /api/proxy/list`：按协议、国家、匿名度、来源、评分、延迟、会话亲和筛选。
 - 下游 API 密钥：多密钥、协议/国家限制、每分钟滑动窗口限流、每日配额、用量统计（仅存哈希，明文只显示一次）。
-- 订阅导出：每个密钥附带可轮换订阅令牌，导出 `elite` 高匿代理为 Clash / V2Ray（v2rayN base64）/ 纯文本。
+- 订阅导出：每个密钥附带可轮换订阅令牌，可按密钥配置导出条数（默认 30）、匿名等级（默认 `elite` + `anonymous`）与最大验证时长（默认 15 分钟），仅导出近期验证过的 `elite`/`anonymous` 代理为 Clash / V2Ray（v2rayN base64）/ 纯文本；Clash 配置内置 `AUTO`（`url-test`）自动测速切换组。订阅导出限制不影响程序 API 调用可用的完整代理池。
 - 选择规则：allow/deny 按优先级首条命中生效，支持协议、国家、ASN、匿名度、来源、主机正则、评分、延迟、星期与 UTC 时间段；支持来源权重与规则测试器。
 - 可选本地 HTTP CONNECT 代理网关（HTTP/SOCKS4/SOCKS5 上游、私有目标拦截、可选 Basic 鉴权）。
 
@@ -189,7 +189,7 @@ TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
 | `/api/health` | 公开，仅返回 `{"status":"ok"｜"error"}` |
 | `/api/auth/session`、`/api/auth/login`、`/api/auth/setup`、`/api/auth/logout` | 公开 |
 | `/console/`、`/console/assets/*` | 管理员会话（未登录重定向 `/`，资源返回 404） |
-| `/api/subscription/{token}/clash｜v2ray｜text` | 订阅令牌（仅导出有效高匿代理） |
+| `/api/subscription/{token}/clash｜v2ray｜text` | 订阅令牌（按密钥订阅设置导出近期高匿/匿名代理，默认 30 条） |
 | `/api/proxy`、`/api/proxy/list` | 管理员会话 / Basic **或** API Key（`X-API-Key` 或 `Bearer`） |
 | 其余 `/api/*`（统计、来源、规则、密钥、设置、清理、备份、日志、指标等） | 管理员会话或 HTTP Basic |
 | `/docs`、`/redoc`、`/openapi.json` | 已关闭（404）；接口说明见控制台「API 文档」页 |
@@ -254,16 +254,17 @@ TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
 - 限制：允许协议、允许国家、每分钟请求数、每日配额（0 表示不限）；超限返回 `429` + `Retry-After`，请求不允许的过滤条件返回 `403`。
 - 用量：今日/累计请求数、最近使用时间、按天记录（保留 90 天）。
 - 密钥与订阅令牌均只保存 SHA-256 哈希，明文仅创建时返回一次。
-- 订阅地址（仅导出已验证且匿名级别为 `elite` 的代理，并受密钥限制与选择规则约束）：
+- 订阅地址（仅导出近期验证且匿名级别符合密钥订阅设置的代理，并受密钥限制与选择规则约束；默认最多 30 条、`elite`+`anonymous`、15 分钟内验证过）：
 
   ```text
   GET /api/subscription/<token>             # 默认 Clash
-  GET /api/subscription/<token>/clash       # Clash YAML（SOCKS4 自动跳过）
+  GET /api/subscription/<token>/clash       # Clash YAML（内置 AUTO url-test 自动切换组，SOCKS4 自动跳过）
   GET /api/subscription/<token>/v2ray       # v2rayN base64 列表
   GET /api/subscription/<token>/text        # scheme://[user:pass@]host:port
   ```
 
   重置订阅令牌后旧令牌立即失效；禁用或删除密钥后订阅返回 404。
+- 订阅导出与程序调用分离：`subscription_limit`（1..500，默认 30）、`subscription_anonymities`（`elite` / `anonymous`，默认两者都导出）、`subscription_max_age_seconds`（默认 900 秒，0 表示不限）只约束订阅下载；同一密钥调用 `/api/proxy`、`/api/proxy/list` 仍可使用完整的可选中代理池。
 
 ### 代理库清理（设置 → 代理库清理）
 
@@ -466,7 +467,7 @@ docs/se/                  需求 / 规格 / 计划 / 任务记录
 | `ANONYMITY_TEST_URL` | `http://httpbin.org/get` | 匿名性测试地址（必须为 http://） |
 | `VALIDATOR_ORIGINAL_IP` | 自动探测 | 本机公网 IP，用于识别透明代理 |
 | `MIN_ELITE_SCORE` | `80` | 进入 `elite` 池的最低评分 |
-| `REVALIDATE_INTERVAL_SECONDS` | `1800` | 已通过代理复检周期 |
+| `REVALIDATE_INTERVAL_SECONDS` | `600` | 已通过代理复检周期（保持订阅导出新鲜） |
 | `DEAD_RETENTION_SECONDS` | `86400` | `dead` 代理保留时间 |
 | `COOLDOWN_SECONDS` | `300` | 冷却时长（秒）；失败代理冷却到期后回 `raw` 重试 |
 | `DEAD_FAIL_THRESHOLD` | `2` | 连续失败达到该次数后进入 `dead` 池 |

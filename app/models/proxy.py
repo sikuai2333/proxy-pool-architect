@@ -46,3 +46,7 @@ class ProxyFilters(BaseModel):
     # combined with AND when both a single value and a list are present.
     schemes: list[ProxyScheme] | None = None
     countries: list[str] | None = None
+    # Used by subscription exports to allow elite + anonymous together.
+    anonymities: list[ProxyAnonymity] | None = None
+    # Only proxies validated at or after this ISO timestamp.
+    checked_since: str | None = None

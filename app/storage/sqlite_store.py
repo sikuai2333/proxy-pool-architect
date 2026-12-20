@@ -579,6 +579,15 @@ class SQLiteStore:
             where_clauses.append("anonymity = ?")
             params.append(active_filters.anonymity)
 
+        if active_filters.anonymities:
+            placeholders = ",".join("?" for _ in active_filters.anonymities)
+            where_clauses.append(f"anonymity IN ({placeholders})")
+            params.extend(active_filters.anonymities)
+
+        if active_filters.checked_since is not None:
+            where_clauses.append("last_checked_at IS NOT NULL AND last_checked_at >= ?")
+            params.append(active_filters.checked_since)
+
         if active_filters.country is not None:
             where_clauses.append("country = ?")
             params.append(active_filters.country)

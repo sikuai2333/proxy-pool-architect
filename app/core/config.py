@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     # Echo endpoint used to auto-detect this host's public IP when
     # VALIDATOR_ORIGINAL_IP is not set.
     validator_ip_echo_url: str = "http://httpbin.org/ip"
-    revalidate_interval_seconds: int = Field(default=1800, ge=60)
+    revalidate_interval_seconds: int = Field(default=600, ge=60)
     dead_retention_seconds: int = Field(default=86400, ge=60)
     min_elite_score: int = Field(default=80, ge=0, le=100)
     cooldown_seconds: int = Field(default=300, ge=1, le=2592000)

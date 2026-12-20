@@ -177,7 +177,7 @@ async def _subscription_response(
         media_type=media_type,
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
-            "Profile-Update-Interval": "6",
+            "Profile-Update-Interval": "1",
             "Cache-Control": "no-store",
         },
     )

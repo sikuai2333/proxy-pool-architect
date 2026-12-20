@@ -350,6 +350,8 @@ export interface SourceHealthItem {
 
 export type SubscriptionFormat = "clash" | "v2ray" | "text";
 
+export type SubscriptionAnonymity = "elite" | "anonymous";
+
 export interface ApiKey {
   id: string;
   name: string;
@@ -358,6 +360,9 @@ export interface ApiKey {
   allowed_countries: string[];
   rate_limit_per_minute: number;
   daily_quota: number;
+  subscription_limit: number;
+  subscription_anonymities: SubscriptionAnonymity[];
+  subscription_max_age_seconds: number;
   key_prefix: string;
   subscription_token_prefix: string | null;
   created_at: string;
@@ -376,6 +381,9 @@ export interface ApiKeyInput {
   allowed_countries?: string[];
   rate_limit_per_minute?: number;
   daily_quota?: number;
+  subscription_limit?: number;
+  subscription_anonymities?: SubscriptionAnonymity[];
+  subscription_max_age_seconds?: number;
 }
 
 export interface ApiKeyCreated extends ApiKey {

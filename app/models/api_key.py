@@ -11,6 +11,7 @@ from app.models.proxy import ProxyScheme
 
 _COUNTRY_CODE_RE = re.compile(r"^[A-Za-z]{2,3}$")
 SubscriptionFormat = Literal["clash", "v2ray", "text"]
+SubscriptionAnonymity = Literal["elite", "anonymous"]
 
 
 def _clean_countries(value: list[str]) -> list[str]:
@@ -36,6 +37,17 @@ class ApiKeyBase(BaseModel):
     rate_limit_per_minute: int = Field(default=60, ge=0, le=100_000)
     # 0 = unlimited. Applies to /api/proxy* calls per UTC day.
     daily_quota: int = Field(default=0, ge=0, le=10_000_000)
+    # Subscription exports (Clash/V2Ray/Text) are intentionally small and
+    # fresh so local clients do not have to latency-test hundreds of nodes.
+    # Programmatic /api/proxy* calls are NOT limited by these fields.
+    subscription_limit: int = Field(default=30, ge=1, le=500)
+    subscription_anonymities: list[SubscriptionAnonymity] = Field(
+        default_factory=lambda: ["elite", "anonymous"],
+        min_length=1,
+        max_length=2,
+    )
+    # 0 = no freshness cutoff.
+    subscription_max_age_seconds: int = Field(default=900, ge=0, le=604800)
 
     @field_validator("name")
     @classmethod
@@ -50,6 +62,19 @@ class ApiKeyBase(BaseModel):
     def _valid_countries(cls, value: list[str]) -> list[str]:
         return _clean_countries(value)
 
+    @field_validator("subscription_anonymities")
+    @classmethod
+    def _valid_subscription_anonymities(
+        cls, value: list[SubscriptionAnonymity]
+    ) -> list[SubscriptionAnonymity]:
+        cleaned: list[SubscriptionAnonymity] = []
+        for item in value:
+            if item not in cleaned:
+                cleaned.append(item)
+        if not cleaned:
+            raise ValueError("at least one subscription anonymity level is required")
+        return cleaned
+
 
 class ApiKeyCreate(ApiKeyBase):
     pass
@@ -62,6 +87,13 @@ class ApiKeyUpdate(BaseModel):
     allowed_countries: list[str] | None = Field(default=None, max_length=300)
     rate_limit_per_minute: int | None = Field(default=None, ge=0, le=100_000)
     daily_quota: int | None = Field(default=None, ge=0, le=10_000_000)
+    subscription_limit: int | None = Field(default=None, ge=1, le=500)
+    subscription_anonymities: list[SubscriptionAnonymity] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=2,
+    )
+    subscription_max_age_seconds: int | None = Field(default=None, ge=0, le=604800)
 
 
 class ApiKey(ApiKeyBase):

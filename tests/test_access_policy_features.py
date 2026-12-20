@@ -183,47 +183,91 @@ def test_api_key_daily_quota() -> None:
 def test_subscription_exports_and_token_rotation() -> None:
     api_key_rate_limiter.reset()
     client, store = make_client()
+    fresh = utc_now_iso()
+    stale = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
     asyncio.run(
         store.add_proxy(
             "elite",
-            _elite("8.8.8.8", 1080, scheme="socks5", username="u", password="p", country="US"),
+            _elite(
+                "8.8.8.8",
+                1080,
+                scheme="socks5",
+                username="u",
+                password="p",
+                country="US",
+                last_checked_at=fresh,
+            ),
         )
-    )
-    asyncio.run(
-        store.add_proxy("checked", _elite("1.1.1.1", 8080, scheme="http", anonymity="elite"))
     )
     asyncio.run(
         store.add_proxy(
-            "elite", _elite("2.2.2.2", 8080, scheme="http", anonymity="anonymous")
+            "checked",
+            _elite("1.1.1.1", 8080, scheme="http", anonymity="elite", last_checked_at=fresh),
         )
     )
-    asyncio.run(store.add_proxy("elite", _elite("9.9.9.9", 1080, scheme="socks4")))
+    asyncio.run(
+        store.add_proxy(
+            "elite",
+            _elite("2.2.2.2", 8080, scheme="http", anonymity="anonymous", last_checked_at=fresh),
+        )
+    )
+    asyncio.run(
+        store.add_proxy(
+            "elite",
+            _elite("9.9.9.9", 1080, scheme="socks4", last_checked_at=fresh),
+        )
+    )
+    # Transparent and stale proxies must not leak into subscriptions.
+    asyncio.run(
+        store.add_proxy(
+            "checked",
+            _elite("3.3.3.3", 8080, scheme="http", anonymity="transparent", last_checked_at=fresh),
+        )
+    )
+    asyncio.run(
+        store.add_proxy(
+            "elite",
+            _elite("4.4.4.4", 8080, scheme="http", anonymity="elite", last_checked_at=stale),
+        )
+    )
 
     created = client.post("/api/api-keys", json={"name": "subscriber"}).json()
     token = created["subscription_token"]
+    assert created["subscription_limit"] == 30
+    assert created["subscription_anonymities"] == ["elite", "anonymous"]
+    assert created["subscription_max_age_seconds"] == 900
 
     text = client.get(f"/api/subscription/{token}/text")
     assert text.status_code == 200
     lines = text.text.strip().splitlines()
     assert "socks5://u:p@8.8.8.8:1080" in lines
     assert "http://1.1.1.1:8080" in lines
+    assert "http://2.2.2.2:8080" in lines
     assert "socks4://9.9.9.9:1080" in lines
-    assert not any("2.2.2.2" in line for line in lines)
+    assert not any("3.3.3.3" in line or "4.4.4.4" in line for line in lines)
 
     clash = client.get(f"/api/subscription/{token}/clash")
     assert clash.status_code == 200
     config = yaml.safe_load(clash.text)
     names = [entry["name"] for entry in config["proxies"]]
-    assert len(names) == 2  # socks4 is skipped for Clash
+    assert len(names) == 3  # socks4 is skipped for Clash
     types = {entry["type"] for entry in config["proxies"]}
     assert types == {"socks5", "http"}
-    assert "PROXY" in config["proxy-groups"][0]["name"]
-    assert all(name in names for name in config["proxy-groups"][0]["proxies"] if name != "DIRECT")
+    groups = {group["name"]: group for group in config["proxy-groups"]}
+    assert groups["AUTO"]["type"] == "url-test"
+    assert groups["AUTO"]["proxies"] == names
+    assert groups["AUTO"]["url"] == "http://www.gstatic.com/generate_204"
+    assert groups["PROXY"]["type"] == "select"
+    assert groups["PROXY"]["proxies"][0] == "AUTO"
+    proxy_members = [name for name in groups["PROXY"]["proxies"] if name not in {"AUTO", "DIRECT"}]
+    assert proxy_members == names
+    assert "AUTO" in groups["PROXY"]["proxies"]
+    assert config["rules"] == ["MATCH,PROXY"]
 
     v2ray = client.get(f"/api/subscription/{token}/v2ray")
     assert v2ray.status_code == 200
     decoded = base64.b64decode(v2ray.text.strip()).decode("utf-8").splitlines()
-    assert len(decoded) == 3
+    assert len(decoded) == 4
     assert any(line.startswith("socks5://") and "#" in line for line in decoded)
 
     # Default path serves Clash.
@@ -239,6 +283,79 @@ def test_subscription_exports_and_token_rotation() -> None:
 
     client.patch(f"/api/api-keys/{created['id']}", json={"enabled": False})
     assert client.get(f"/api/subscription/{new_token}/text").status_code == 404
+
+
+def test_subscription_export_limit_anonymity_settings_and_api_calls_unaffected() -> None:
+    api_key_rate_limiter.reset()
+    client, store = make_client()
+    fresh = utc_now_iso()
+    for host, pool, anonymity, score in (
+        ("8.8.8.8", "elite", "elite", 95),
+        ("8.8.4.4", "elite", "anonymous", 92),
+        ("1.1.1.1", "elite", "anonymous", 88),
+        ("1.0.0.1", "checked", "anonymous", 70),
+    ):
+        asyncio.run(
+            store.add_proxy(
+                pool,
+                _elite(
+                    host,
+                    8080,
+                    anonymity=anonymity,
+                    score=score,
+                    last_checked_at=fresh,
+                ),
+            )
+        )
+
+    created = client.post(
+        "/api/api-keys",
+        json={
+            "name": "clash-small",
+            "subscription_limit": 2,
+            "subscription_anonymities": ["anonymous"],
+            "subscription_max_age_seconds": 600,
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["subscription_limit"] == 2
+    assert body["subscription_anonymities"] == ["anonymous"]
+    assert body["subscription_max_age_seconds"] == 600
+    token = body["subscription_token"]
+    raw_key = body["key"]
+
+    text = client.get(f"/api/subscription/{token}/text")
+    assert text.status_code == 200
+    lines = text.text.strip().splitlines()
+    # Limited to two anonymous proxies, elite pool before checked; no elite-anonymity nodes.
+    assert lines == ["http://8.8.4.4:8080", "http://1.1.1.1:8080"]
+
+    patched = client.patch(
+        f"/api/api-keys/{body['id']}",
+        json={
+            "subscription_limit": 50,
+            "subscription_anonymities": ["elite", "anonymous"],
+            "subscription_max_age_seconds": 0,
+        },
+    )
+    assert patched.status_code == 200
+    assert patched.json()["subscription_limit"] == 50
+    assert patched.json()["subscription_anonymities"] == ["elite", "anonymous"]
+    assert patched.json()["subscription_max_age_seconds"] == 0
+    assert len(client.get(f"/api/subscription/{token}/text").text.strip().splitlines()) == 4
+
+    invalid = client.patch(
+        f"/api/api-keys/{body['id']}",
+        json={"subscription_anonymities": []},
+    )
+    assert invalid.status_code == 422
+
+    # Programmatic calls keep using the full selectable pool, not the small subscription cap.
+    assert client.post("/api/auth/logout").status_code == 200
+    programmatic = client.get("/api/proxy?anonymity=elite", headers={"X-API-Key": raw_key})
+    assert programmatic.status_code == 200
+    assert programmatic.json()["id"] == "http-8.8.8.8-8080"
 
 
 # ── Rules v2: ASN, schedule, tester, source weights ──────────────────────────
