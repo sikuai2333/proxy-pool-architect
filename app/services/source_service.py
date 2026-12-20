@@ -60,6 +60,7 @@ def build_provider_from_source(source: FetchSource, settings: Settings) -> Proxy
             concurrency=settings.provider_url_concurrency,
             name=source.name,
             max_bytes=settings.provider_url_max_bytes,
+            max_proxies=settings.provider_source_max_proxies,
             block_private=settings.safe_block_private_networks,
         )
     return UrlListProvider(

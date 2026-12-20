@@ -18,9 +18,11 @@ import pytest
 from app.core.config import Settings
 from app.gateway.proxy_gateway import ProxyGateway
 from app.models.proxy import ProxyEndpoint, ProxyFilters
+from app.providers.clash_subscription_provider import ClashSubscriptionProvider
 from app.providers.manager import ProviderManager
 from app.providers.source_catalog import load_source_catalog
 from app.providers.static_provider import StaticProvider
+from app.providers.url_list_provider import UrlListProvider
 from app.services.auth_service import LoginThrottle
 from app.services.cooldown_service import CooldownService
 from app.services.fetch_service import FetchService
@@ -140,12 +142,51 @@ def test_shipped_source_catalog_is_valid_and_wired_in() -> None:
     assert len(sources) >= 20
     assert len({source.url for source in sources}) == len(sources)
     assert {s.file_type for s in sources} <= {"http", "https", "socks4", "socks5", "all"}
+    assert {s.type for s in sources} == {"url_list", "clash"}
 
     off = ProviderManager.from_settings(Settings(_env_file=None))  # type: ignore[call-arg]
     on = ProviderManager.from_settings(
         Settings(_env_file=None, provider_source_catalog_enabled=True)  # type: ignore[call-arg]
     )
     assert len(on.providers) - len(off.providers) == len(sources)
+    custom = {provider.name: provider for provider in on.providers}
+    assert isinstance(custom["thordata-clash"], ClashSubscriptionProvider)
+    assert isinstance(custom["thespeedx-http"], UrlListProvider)
+    assert sum(isinstance(p, ClashSubscriptionProvider) for p in on.providers) == sum(
+        s.type == "clash" for s in sources
+    )
+
+
+def test_source_catalog_supports_clash_subscriptions(tmp_path: Path) -> None:
+    catalog = tmp_path / "sources.yaml"
+    catalog.write_text(
+        "sources:\n"
+        "  - name: demo-list\n"
+        "    url: https://example.test/http.txt\n"
+        "    file_type: http\n"
+        "  - name: demo-clash\n"
+        "    type: clash\n"
+        "    url: https://example.test/clash.yaml\n",
+        encoding="utf-8",
+    )
+    sources = load_source_catalog(str(catalog))
+    assert [source.type for source in sources] == ["url_list", "clash"]
+
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        provider_source_catalog_enabled=True,
+        provider_source_catalog_file=str(catalog),
+        provider_static_enabled=False,
+        provider_source_max_proxies=1234,
+    )
+    providers = {
+        provider.name: provider for provider in ProviderManager.from_settings(settings).providers
+    }
+    assert isinstance(providers["demo-list"], UrlListProvider)
+    clash = providers["demo-clash"]
+    assert isinstance(clash, ClashSubscriptionProvider)
+    assert clash.enabled is True
+    assert clash._max_proxies == 1234
 
 
 def test_comma_separated_env_lists(monkeypatch: pytest.MonkeyPatch) -> None:

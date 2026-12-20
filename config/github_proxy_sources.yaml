@@ -1,7 +1,12 @@
-# 公开代理列表来源目录。
+# 公开代理列表 / 订阅来源目录（2026-12-20 全量复核）。
 #
 # 由 app/providers/source_catalog.py 读取；PROVIDER_SOURCE_CATALOG_ENABLED=true
 # 时每个条目作为一个独立来源采集（Docker 镜像默认开启）。
+#
+# type:
+#   url_list（默认）：纯文本 / JSON / HTML 代理列表，通过 file_type 指定裸 ip:port 的协议。
+#   clash：Clash/Mihomo YAML 或 V2Ray base64 订阅；只会导入 http/https/socks4/socks5
+#          节点，VMess/VLESS/Trojan/SS/Hysteria 等需要适配器核心的节点自动跳过。
 #
 # file_type 决定“裸 ip:port”按什么协议入库（行内自带 socks5:// 之类前缀的以前缀为准）：
 #   http / https / socks4 / socks5 / all（all = 没有前缀的一律当 http）
@@ -9,8 +14,8 @@
 # 不是“与代理之间走 TLS”，所以下面一律按 http 入库（file_type: https 表示后者）。
 # enabled: false 可以单独停掉某个来源。
 #
-# 每个来源都在 2026-12-04 实测过：能访问、当天或前一天还在更新、解析结果与行数相符。
-# 已移除的来源及原因见文件末尾。公开免费代理绝大多数是不可用的，入池前一律要过验证器。
+# 本轮只收录 2026-12-20 实测可访问、近 24 小时有自动提交、且解析出有效直连代理的来源。
+# 公开免费代理绝大多数会很快失效，入池前一律要过验证器。
 
 sources:
   # ── TheSpeedX/PROXY-List ──
@@ -18,7 +23,7 @@ sources:
     repo: https://github.com/TheSpeedX/PROXY-List
     file_type: http
     url: https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt
-    notes: 裸 ip:port，每日更新
+    notes: 裸 ip:port，每日更新；实测 2026-12-20 仍在提交
 
   - name: thespeedx-socks4
     repo: https://github.com/TheSpeedX/PROXY-List
@@ -37,164 +42,178 @@ sources:
     repo: https://github.com/monosans/proxy-list
     file_type: http
     url: https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt
-    notes: 裸 ip:port，上游已做过一轮存活筛选
+    notes: 裸 ip:port，上游已做过存活筛选，当前池中主要稳定来源之一
 
   - name: monosans-socks4
     repo: https://github.com/monosans/proxy-list
     file_type: socks4
     url: https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks4.txt
-    notes: 裸 ip:port，上游已做过一轮存活筛选
+    notes: 裸 ip:port，上游已做过存活筛选
 
   - name: monosans-socks5
     repo: https://github.com/monosans/proxy-list
     file_type: socks5
     url: https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt
-    notes: 裸 ip:port，上游已做过一轮存活筛选
+    notes: 裸 ip:port，上游已做过存活筛选，当前池中主要稳定来源之一
 
   # ── hookzof/socks5_list ──
   - name: hookzof-socks5
     repo: https://github.com/hookzof/socks5_list
     file_type: socks5
     url: https://raw.githubusercontent.com/hookzof/socks5_list/master/proxy.txt
-    notes: 裸 ip:port
-
-  # ── mmpx12/proxy-list ──
-  - name: mmpx12-http
-    repo: https://github.com/mmpx12/proxy-list
-    file_type: http
-    url: https://raw.githubusercontent.com/mmpx12/proxy-list/master/http.txt
-    notes: 裸 ip:port。同仓库 socks4/socks5 文件自 2026-11-23 起停更且首行是报错文本，未收录
+    notes: 裸 ip:port，高频自动更新
 
   # ── proxifly/free-proxy-list ──
   - name: proxifly-http
     repo: https://github.com/proxifly/free-proxy-list
     file_type: http
     url: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/http/data.txt
-    notes: 每行带协议前缀。socks5 文件与 hookzof 内容完全相同，未重复收录
-
-  - name: proxifly-socks4
-    repo: https://github.com/proxifly/free-proxy-list
-    file_type: socks4
-    url: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks4/data.txt
-    notes: 每行带协议前缀。socks5 文件与 hookzof 内容完全相同，未重复收录
+    notes: 每行带协议前缀，约每 5 小时自动更新
 
   # ── iplocate/free-proxy-list ──
   - name: iplocate-http
     repo: https://github.com/iplocate/free-proxy-list
     file_type: http
     url: https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/http.txt
-    notes: 裸 ip:port
-
-  - name: iplocate-https
-    repo: https://github.com/iplocate/free-proxy-list
-    file_type: http
-    url: https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/https.txt
-    notes: 裸 ip:port
-
-  - name: iplocate-socks4
-    repo: https://github.com/iplocate/free-proxy-list
-    file_type: socks4
-    url: https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks4.txt
-    notes: 裸 ip:port
+    notes: 裸 ip:port，每小时自动更新
 
   - name: iplocate-socks5
     repo: https://github.com/iplocate/free-proxy-list
     file_type: socks5
     url: https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks5.txt
-    notes: 裸 ip:port
+    notes: 裸 ip:port，每小时自动更新
 
   # ── zloi-user/hideip.me ──
   - name: hideip-http
     repo: https://github.com/zloi-user/hideip.me
     file_type: http
     url: https://raw.githubusercontent.com/zloi-user/hideip.me/main/http.txt
-    notes: 格式 ip:port:国家
-
-  - name: hideip-https
-    repo: https://github.com/zloi-user/hideip.me
-    file_type: http
-    url: https://raw.githubusercontent.com/zloi-user/hideip.me/main/https.txt
-    notes: 格式 ip:port:国家
-
-  - name: hideip-socks4
-    repo: https://github.com/zloi-user/hideip.me
-    file_type: socks4
-    url: https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks4.txt
-    notes: 格式 ip:port:国家
+    notes: 格式 ip:port:国家，每 10 分钟更新；历史验证成功率尚可
 
   - name: hideip-socks5
     repo: https://github.com/zloi-user/hideip.me
     file_type: socks5
     url: https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks5.txt
-    notes: 格式 ip:port:国家
+    notes: 格式 ip:port:国家，每 10 分钟更新
+
+  # ── mmpx12/proxy-list ──
+  - name: mmpx12-http
+    repo: https://github.com/mmpx12/proxy-list
+    file_type: http
+    url: https://raw.githubusercontent.com/mmpx12/proxy-list/master/http.txt
+    notes: 裸 ip:port，自动更新；仅保留 http 文件
 
   # ── roosterkid/openproxylist ──
   - name: roosterkid-https
     repo: https://github.com/roosterkid/openproxylist
     file_type: http
     url: https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt
-    notes: 裸 ip:port，每小时更新
+    notes: 裸 ip:port，每小时更新；历史验证成功率高但总量小
 
-  - name: roosterkid-socks4
-    repo: https://github.com/roosterkid/openproxylist
+  # ── Thordata/awesome-free-proxy-list（Clash 订阅） ──
+  - name: thordata-clash
+    type: clash
+    repo: https://github.com/Thordata/awesome-free-proxy-list
+    url: https://thordata.github.io/awesome-free-proxy-list/data/clash/all.yaml
+    notes: 每日全量 + 每 6 小时复验；Clash YAML 全部为 http/socks4/socks5 直连节点（约 366 个）
+
+  # ── stormsia/proxy-list ──
+  - name: stormsia-working
+    repo: https://github.com/stormsia/proxy-list
+    file_type: all
+    url: https://raw.githubusercontent.com/stormsia/proxy-list/main/working_proxies.txt
+    notes: 带协议前缀的已测活列表，GitHub Actions 约每分钟更新（约 460 个）
+
+  # ── maximilianfeix/free-proxy-list ──
+  - name: maxfeix-all
+    repo: https://github.com/maximilianfeix/free-proxy-list
+    file_type: all
+    url: https://raw.githubusercontent.com/maximilianfeix/free-proxy-list/main/all.txt
+    notes: 带协议前缀，每小时重建并逐条实测（约 580 个）
+
+  # ── proxmint/free-proxy-list ──
+  - name: proxmint-all
+    repo: https://github.com/proxmint/free-proxy-list
+    file_type: all
+    url: https://raw.githubusercontent.com/proxmint/free-proxy-list/main/proxies/all.txt
+    notes: 带协议前缀，每 30 分钟重新测活（约 1200 个）
+
+  # ── elliottophellia/proxylist ──
+  - name: elliott-pmix
+    repo: https://github.com/elliottophellia/proxylist
+    file_type: all
+    url: https://raw.githubusercontent.com/elliottophellia/proxylist/master/results/pmix_checked.txt
+    notes: 带协议前缀的 checked 汇总列表，GitHub Actions 每小时更新（约 2200 个）
+
+  # ── vakhov/fresh-proxy-list ──
+  - name: vakhov-http
+    repo: https://github.com/vakhov/fresh-proxy-list
+    file_type: http
+    url: https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/http.txt
+    notes: 裸 ip:port，约每 3 小时更新（约 520 个）；2026-12 已恢复活跃
+
+  - name: vakhov-socks4
+    repo: https://github.com/vakhov/fresh-proxy-list
     file_type: socks4
-    url: https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS4_RAW.txt
-    notes: 裸 ip:port，每小时更新
+    url: https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/socks4.txt
+    notes: 裸 ip:port，约每 3 小时更新（约 165 个）
 
-  - name: roosterkid-socks5
-    repo: https://github.com/roosterkid/openproxylist
+  - name: vakhov-socks5
+    repo: https://github.com/vakhov/fresh-proxy-list
     file_type: socks5
-    url: https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS5_RAW.txt
-    notes: 裸 ip:port，每小时更新
+    url: https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/socks5.txt
+    notes: 裸 ip:port，约每 3 小时更新（当前约 20 个）
 
-  # ── dpangestuw/Free-Proxy ──
-  - name: dpangestuw-http
-    repo: https://github.com/dpangestuw/Free-Proxy
-    file_type: http
-    url: https://raw.githubusercontent.com/dpangestuw/Free-Proxy/main/http_proxies.txt
-    notes: 裸 ip:port，含重复行（入库时去重）
+  # ── peasoft/NoMoreWalls（Clash 订阅） ──
+  - name: nomorewalls-clash
+    type: clash
+    repo: https://github.com/peasoft/NoMoreWalls
+    url: https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.meta.yml
+    notes: 每 4–6 小时自动更新；仅其中的 http 直连节点可被本系统验证（约 25 个），其余节点类型自动跳过
 
-  - name: dpangestuw-socks5
-    repo: https://github.com/dpangestuw/Free-Proxy
-    file_type: socks5
-    url: https://raw.githubusercontent.com/dpangestuw/Free-Proxy/main/socks5_proxies.txt
-    notes: 裸 ip:port，含重复行（入库时去重）
-
-  # ── sunny9577/proxy-scraper ──
-  - name: sunny9577-http
-    repo: https://github.com/sunny9577/proxy-scraper
-    file_type: http
-    url: https://raw.githubusercontent.com/sunny9577/proxy-scraper/master/generated/http_proxies.txt
-    notes: 裸 ip:port
-
-  # ── Vann-Dev/proxy-list ──
-  - name: vanndev-http
-    repo: https://github.com/Vann-Dev/proxy-list
-    file_type: http
-    url: https://raw.githubusercontent.com/Vann-Dev/proxy-list/main/proxies/http.txt
-    notes: 裸 ip:port
+  # ── ermaozi/get_subscribe（Clash 订阅） ──
+  - name: ermaozi-clash
+    type: clash
+    repo: https://github.com/ermaozi/get_subscribe
+    url: https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml
+    notes: 每日两次自动更新；仅其中的 http 直连节点可被本系统验证（约 30 个），其余节点类型自动跳过
 
   # ── 非 GitHub 来源 ──
   - name: proxyscrape-all
     repo: https://proxyscrape.com/free-proxy-list
     file_type: all
     url: https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&proxy_format=protocolipport&format=text
-    notes: 每行带协议前缀（http/socks4/socks5 混合）
+    notes: 每行带协议前缀（http/socks4/socks5 混合），官方 API 实时更新
 
-  - name: geonode-api
-    repo: https://geonode.com/free-proxy-list
-    file_type: all
-    url: https://proxylist.geonode.com/api/proxy-list?limit=500&page=1&sort_by=lastChecked&sort_type=desc
-    notes: JSON 接口，按最近检测时间取前 500 条，协议取自 protocols 字段
-
-# 已移除（2026-12-04 核实）：
-#   clarketm/proxy-list            最后更新 2023-03-24
-#   MuRongPIG/Proxy-Master         最后更新 2025-06-26，http/socks5 各约 10 万行未筛选的大杂烩
-#   databay-labs/free-proxy-list   最后更新 2026-10-19
-#   mmpx12/proxy-list socks5       最后更新 2026-11-23，首行为 "error code: 1015"
-#   proxifly socks5                与 hookzof/socks5_list 内容完全相同
-# 考察后未收录：
-#   jetkai/proxy-list（2023-04 停更）、fate0/proxylist（2022-12 停更）、
-#   vakhov/fresh-proxy-list（2026-02 停更）、r00tee/Proxy-List（2026-08 停更）、
-#   Zaeem20/FREE_PROXIES_LIST（2026-11-14 后未更新）、
-#   ErcinDedeoglu/proxies（2026-11-06 后未更新，http 6.5 万行未筛选）
+# ── 2026-12-20 复核说明 ──
+# 一、从原目录移除：
+#   geonode-api                     验证成功 3/499，长期无活跃代理，已移除
+#   hideip-https                    验证成功 2/26161，几乎全是死节点，已移除
+#   hideip-socks4                   验证成功 4/321，已移除
+#   iplocate-https                  验证成功 2/78，已移除
+#   iplocate-socks4                 验证成功 0/82，已移除
+#   proxifly-socks4                 验证成功 4/550，已移除
+#   roosterkid-socks4 / socks5      验证成功 0/97、抓取量为 0，已移除
+#   dpangestuw-http / socks5        验证成功 47/841、52/1600，长期无活跃，已移除
+#   sunny9577-http                  验证成功 25/1072，长期无活跃，已移除
+#   vanndev-http                    验证成功 421/6806 且淘汰量巨大，长期无活跃，已移除
+#   mmpx12/proxy-list socks5        上游首行是报错文本且已停更，未收录
+#
+# 二、考察后未收录：
+#   ProxyScraper/ProxyScraper       2026-12-20 内容与 TheSpeedX 三份文件完全相同（100% 重合），属重复镜像
+#   gfpcom/free-proxy-list          sources/*.txt 只是上游 URL 清单，不是代理内容，解析成功率为 0
+#   hproxy-com / openproxylist / proxyspace  每次 2–27 万条未筛选大杂烩，噪声与验证开销过高
+#   proxio-io/proxy-list            最后提交 2026-12-06，已超过两周未更新
+#   Ruk1ng001/freeSub               有约 176 个直连节点，但最后提交 2026-12-17 且仓库内未发现自动更新 workflow
+#   shuaidaoya/FreeNodes            最后更新 2026-08-16，已停更
+#   cysk003/freeSub                 最后更新 2026-07-02，已停更
+#   lza6/free-VPN                   最后更新 2026-02-05，已停更
+#   clarketm/proxy-list             最后更新 2023-03-24
+#   jetkai/proxy-list               最后更新 2023-04-15
+#   MuRongPIG/Proxy-Master          最后更新 2025-08-20，约 10 万行未筛选
+#   fate0/proxylist                 最后更新 2022-12-02
+#   Zaeem20/FREE_PROXIES_LIST       最后更新 2026-11-14
+#   Au1rxx / sunmiao4458 / lanzm/MetaFetch / snakem982 / MatinGhanbari /
+#   barry-far / ALIILAPRO / Pawdroid / mahdibland 等 V2Ray/Clash 节点聚合库：
+#     虽然高频自动更新，但解析后直连 http/socks 节点为 0（全是 VMess/VLESS/
+#     Trojan/SS/Hysteria 等需适配器核心的节点），本系统验证器无法直接使用，故不收录

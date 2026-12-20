@@ -23,6 +23,7 @@ class ClashSubscriptionProvider(ProxyProvider):
         concurrency: int = 3,
         name: str = "clash_subscription",
         max_bytes: int = DEFAULT_MAX_BYTES,
+        max_proxies: int | None = None,
         block_private: bool = False,
     ) -> None:
         self._urls = urls
@@ -32,6 +33,7 @@ class ClashSubscriptionProvider(ProxyProvider):
         self._semaphore = asyncio.Semaphore(max(concurrency, 1))
         self.name = name
         self._max_bytes = max_bytes
+        self._max_proxies = max_proxies
         self._block_private = block_private
 
     async def fetch(self) -> list[ProxyEndpoint]:
@@ -49,6 +51,14 @@ class ClashSubscriptionProvider(ProxyProvider):
             )
         for result in results:
             proxies.extend(result)
+        if self._max_proxies is not None and len(proxies) > self._max_proxies:
+            logger.warning(
+                "Source {} returned {} proxies, keeping the first {}",
+                self.name,
+                len(proxies),
+                self._max_proxies,
+            )
+            proxies = proxies[: self._max_proxies]
         return proxies
 
     def _fetch_file(self, file_path: str) -> list[ProxyEndpoint]:
