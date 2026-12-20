@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import base64
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from urllib.parse import quote
 
 import yaml
 
 from app.models.api_key import ApiKey, SubscriptionFormat
-from app.models.proxy import ProxyEndpoint, ProxyFilters, ProxyPool
+from app.models.proxy import ProxyAnonymity, ProxyEndpoint, ProxyFilters, ProxyPool
 from app.services.rule_service import ProxyRuleSet
 from app.storage.sqlite_store import SQLiteStore
 from app.utils.proxy_url import format_proxy_url
@@ -35,7 +36,9 @@ async def collect_subscription_proxies(
     """
     requested = limit if limit is not None else key.subscription_limit
     requested = max(1, min(requested, SUBSCRIPTION_MAX_LIMIT))
-    anonymities = list(key.subscription_anonymities) or ["elite", "anonymous"]
+    anonymities = cast(list[ProxyAnonymity], list(key.subscription_anonymities))
+    if not anonymities:
+        anonymities = ["elite", "anonymous"]
     checked_since: str | None = None
     if key.subscription_max_age_seconds > 0:
         checked_since = (

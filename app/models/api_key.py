@@ -14,6 +14,10 @@ SubscriptionFormat = Literal["clash", "v2ray", "text"]
 SubscriptionAnonymity = Literal["elite", "anonymous"]
 
 
+def _default_subscription_anonymities() -> list[SubscriptionAnonymity]:
+    return ["elite", "anonymous"]
+
+
 def _clean_countries(value: list[str]) -> list[str]:
     cleaned: list[str] = []
     for raw in value:
@@ -42,7 +46,7 @@ class ApiKeyBase(BaseModel):
     # Programmatic /api/proxy* calls are NOT limited by these fields.
     subscription_limit: int = Field(default=30, ge=1, le=500)
     subscription_anonymities: list[SubscriptionAnonymity] = Field(
-        default_factory=lambda: ["elite", "anonymous"],
+        default_factory=_default_subscription_anonymities,
         min_length=1,
         max_length=2,
     )
