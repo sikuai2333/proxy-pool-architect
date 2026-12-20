@@ -134,14 +134,14 @@ async def import_config(
 
     if payload.mode == "replace":
         incoming_source_names = {source.name for source in document.sources}
-        for name, source in existing_sources.items():
+        for name, existing_source in existing_sources.items():
             if name not in incoming_source_names:
-                await store.delete_fetch_source(source.id)
+                await store.delete_fetch_source(existing_source.id)
         for rule in list(existing_rules.values()):
             await store.delete_proxy_rule(rule.id)
         existing_sources = {
-            name: source
-            for name, source in existing_sources.items()
+            name: existing_source
+            for name, existing_source in existing_sources.items()
             if name in incoming_source_names
         }
         existing_rules = {}

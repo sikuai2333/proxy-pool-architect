@@ -89,9 +89,12 @@ class SystemLoadSampler:
         return max(0.0, min(100.0, (total - available) / total * 100.0))
 
     def _read_load_per_core(self) -> float | None:
+        getloadavg = getattr(os, "getloadavg", None)
+        if getloadavg is None:
+            return None
         try:
-            load1 = os.getloadavg()[0]
-        except (AttributeError, OSError):
+            load1 = float(getloadavg()[0])
+        except (OSError, TypeError, IndexError):
             return None
         cores = os.cpu_count() or 1
         return load1 / max(cores, 1)
